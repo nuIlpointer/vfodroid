@@ -7,6 +7,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -112,13 +113,11 @@ fun MonitorJrTab(
     }
 
     LazyColumn(
-        modifier = modifier
-            .fillMaxSize()
-            .padding(horizontal = BandscopeSpace.s12),
-        verticalArrangement = Arrangement.spacedBy(BandscopeSpace.s12),
+        modifier = modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(BandscopeSpace.s8),
+        contentPadding = PaddingValues(bottom = BandscopeSpace.s16),
     ) {
         item {
-            Spacer(modifier = Modifier.height(BandscopeSpace.s4))
             // S-Meter + Audio Bar
             Row(
                 modifier = Modifier
@@ -128,23 +127,30 @@ fun MonitorJrTab(
                     .border(1.dp, palette.hairline, RoundedCornerShape(BandscopeRadius.card))
                     .padding(horizontal = BandscopeSpace.s12, vertical = BandscopeSpace.s8),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(BandscopeSpace.s12),
+                horizontalArrangement = Arrangement.spacedBy(BandscopeSpace.s8),
             ) {
                 val meterNorm = ((telemetry.channelDbfs + 115f) / 90f).coerceIn(0f, 1f)
                 Column(modifier = Modifier.weight(1f)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(BandscopeSpace.s8),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
                             text = "レベル ${"%.1f".format(telemetry.channelDbfs)} dBFS",
                             style = BandscopeType.metaMono,
                             color = palette.textSecondary,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
                         )
                         Text(
                             text = if (telemetry.squelchOpen) "スケルチ 開" else "スケルチ 閉",
                             style = BandscopeType.metaMono,
                             color = if (telemetry.squelchOpen) palette.positive else palette.textMuted,
+                            maxLines = 1,
+                            softWrap = false,
                         )
                     }
                     Spacer(modifier = Modifier.height(BandscopeSpace.s4))
@@ -186,7 +192,7 @@ fun MonitorJrTab(
                     value = settings.audioGain,
                     onValueChange = onAudioGainChange,
                     valueRange = 0.2f..2.5f,
-                    modifier = Modifier.width(88.dp),
+                    modifier = Modifier.width(76.dp),
                     colors = SliderDefaults.colors(
                         thumbColor = palette.accent,
                         activeTrackColor = palette.accent,
@@ -219,23 +225,21 @@ fun MonitorJrTab(
                         style = BandscopeType.secondary,
                         color = if (isIqRec) palette.textPrimary else palette.textSecondary,
                     )
-                    Text(
-                        text = if (isIqRec) {
-                            val mb = telemetry.iqRecBytes / 1_048_576.0
-                            val dropTag = if (telemetry.iqRecDropped > 0L) {
-                                " · ドロップ ${telemetry.iqRecDropped}"
-                            } else {
-                                ""
-                            }
-                            "${"%.1f".format(telemetry.iqRecSeconds)}s · ${"%.1f".format(mb)} MB$dropTag"
+                    if (isIqRec) {
+                        val mb = telemetry.iqRecBytes / 1_048_576.0
+                        val dropTag = if (telemetry.iqRecDropped > 0L) {
+                            " · ドロップ ${telemetry.iqRecDropped}"
                         } else {
-                            "受信 I/Q をそのまま .wav に記録して解析・再生可能"
-                        },
-                        style = BandscopeType.metaMono,
-                        color = if (isIqRec) palette.accent else palette.textMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                            ""
+                        }
+                        Text(
+                            text = "${"%.1f".format(telemetry.iqRecSeconds)}s · ${"%.1f".format(mb)} MB$dropTag",
+                            style = BandscopeType.metaMono,
+                            color = palette.accent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
                 Spacer(modifier = Modifier.width(BandscopeSpace.s8))
                 Box(
@@ -273,18 +277,12 @@ fun MonitorJrTab(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "JR 在来線デジタル列車無線",
-                            style = BandscopeType.sectionTitle,
-                            color = palette.textPrimary,
-                        )
-                        Text(
-                            text = "π/4-DQPSK 同時復調・RL-CELP 音声合成 (JR / 任意周波数対応)",
-                            style = BandscopeType.meta,
-                            color = palette.textMuted,
-                        )
-                    }
+                    Text(
+                        text = "JR 在来線デジタル列車無線",
+                        style = BandscopeType.sectionTitle,
+                        color = palette.textPrimary,
+                        modifier = Modifier.weight(1f),
+                    )
                     Switch(
                         checked = settings.jrPluginEnabled,
                         onCheckedChange = onToggleJrPlugin,
@@ -892,8 +890,6 @@ fun MonitorJrTab(
                 }
             }
         }
-
-        item { Spacer(modifier = Modifier.height(BandscopeSpace.s16)) }
     }
 
     if (showRoutePicker && activePreset != null) {

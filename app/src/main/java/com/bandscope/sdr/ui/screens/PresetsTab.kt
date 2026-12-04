@@ -7,6 +7,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -71,12 +72,9 @@ fun PresetsTab(
     }
 
     Column(
-        modifier = modifier
-            .fillMaxSize()
-            .padding(horizontal = BandscopeSpace.s12),
+        modifier = modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(BandscopeSpace.s8),
     ) {
-        Spacer(modifier = Modifier.height(BandscopeSpace.s4))
 
         // Search + Save Current / Export / Import
         Row(
@@ -135,6 +133,7 @@ fun PresetsTab(
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             verticalArrangement = Arrangement.spacedBy(BandscopeSpace.s8),
+            contentPadding = PaddingValues(bottom = BandscopeSpace.s16),
         ) {
             items(filtered, key = { it.id }) { item ->
                 val isCurrent = item.frequencyHz == settings.vfoHz && item.demodMode == settings.demodMode
@@ -209,7 +208,6 @@ fun PresetsTab(
                     }
                 }
             }
-            item { Spacer(modifier = Modifier.height(BandscopeSpace.s16)) }
         }
     }
 

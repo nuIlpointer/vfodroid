@@ -8,6 +8,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -74,13 +75,10 @@ fun SettingsTab(
     var showBiasConfirm by remember { mutableStateOf(false) }
 
     LazyColumn(
-        modifier = modifier
-            .fillMaxSize()
-            .padding(horizontal = BandscopeSpace.s12),
-        verticalArrangement = Arrangement.spacedBy(BandscopeSpace.s16),
+        modifier = modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(BandscopeSpace.s8),
+        contentPadding = PaddingValues(bottom = BandscopeSpace.s16),
     ) {
-        item { Spacer(modifier = Modifier.height(BandscopeSpace.s4)) }
-
         // 1. Input Source
         item {
             SettingsCard("入力ソース") {
@@ -534,8 +532,6 @@ fun SettingsTab(
                 )
             }
         }
-
-        item { Spacer(modifier = Modifier.height(BandscopeSpace.s16)) }
     }
 
     if (showBiasConfirm) {

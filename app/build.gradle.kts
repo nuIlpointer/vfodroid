@@ -5,6 +5,8 @@ plugins {
     id("org.jetbrains.kotlin.plugin.serialization")
 }
 
+val appVersionName = "1.0.0"
+
 android {
     namespace = "com.bandscope.sdr"
     compileSdk = 35
@@ -14,12 +16,16 @@ android {
         minSdk = 27
         targetSdk = 27
         versionCode = 1
-        versionName = "1.0.0"
+        versionName = appVersionName
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
         }
+    }
+
+    base {
+        archivesName.set("VfoDroid-v$appVersionName")
     }
 
     buildTypes {
