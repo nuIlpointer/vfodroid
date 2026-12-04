@@ -1,0 +1,26 @@
+# Gradle & IDE
+.gradle/
+.kotlin/
+**/build/
+local.properties
+.idea/
+*.iml
+captures/
+
+# Rust / Native binaries
+native/target/
+app/src/main/jniLibs/**/*.so
+
+# Packages / Keystores
+*.apk
+*.aab
+*.ap_
+*.jks
+*.keystore
+keystore.properties
+
+# OS / Scratch
+.DS_Store
+Thumbs.db
+*.tmp
+*.bak

@@ -1,0 +1,2 @@
+-keep class com.bandscope.sdr.nativebridge.SdrNativeEngine { *; }
+-keep class com.bandscope.sdr.nativebridge.** { *; }

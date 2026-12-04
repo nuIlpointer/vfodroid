@@ -1,0 +1,19 @@
+[package]
+name = "bandscope-engine"
+version = "1.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "bandscope_engine"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+jni = "0.21"
+rustfft = "6"
+jr_conventional_dsp = { path = "../third_party/jr-conventional/crates/jr-conventional-dsp" }
+jr_conventional_voice = { path = "../third_party/jr-conventional/crates/jr-voice" }
+receiver-core = { path = "../third_party/jr-conventional/crates/receiver-core", default-features = false }
+serde.workspace = true
+serde_json.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["std"] }

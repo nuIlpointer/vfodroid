@@ -1,0 +1,25 @@
+[workspace]
+members = [
+    "bandscope-engine",
+    "third_party/jr-conventional/crates/jr-conventional-dsp",
+    "third_party/jr-conventional/crates/jr-voice",
+    "third_party/jr-conventional/crates/receiver-core",
+]
+default-members = ["bandscope-engine"]
+resolver = "2"
+
+[workspace.package]
+version = "1.0.0"
+authors = ["KIRISHIKI Yudai <yudai.kirishiki@protonmail.com>"]
+edition = "2021"
+publish = false
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

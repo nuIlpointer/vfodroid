@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Signal Teal passband cursor backdrop -->
+    <path
+        android:fillColor="#3828B4A0"
+        android:pathData="M46,26H62V68H46Z" />
+
+    <!-- VFO calibration baseline and ticks -->
+    <path
+        android:pathData="M25,73H83"
+        android:strokeColor="#4A4A52"
+        android:strokeLineCap="round"
+        android:strokeWidth="1.2" />
+    <path
+        android:pathData="M29,73V76.5 M37,73V76.5 M45,73V76.5 M63,73V76.5 M71,73V76.5 M79,73V76.5"
+        android:strokeColor="#4A4A52"
+        android:strokeLineCap="round"
+        android:strokeWidth="1.0" />
+    <path
+        android:pathData="M33,73V78 M54,73V78 M75,73V78"
+        android:strokeColor="#7A7A82"
+        android:strokeLineCap="round"
+        android:strokeWidth="1.3" />
+
+    <!-- Vertical Signal Teal VFO tuning hairline -->
+    <path
+        android:pathData="M54,25V78"
+        android:strokeColor="#28B4A0"
+        android:strokeLineCap="round"
+        android:strokeWidth="2.2" />
+
+    <!-- Off-white RF spectrum analyzer trace -->
+    <path
+        android:pathData="M25,66L31,65.5C34,65 35.2,51 37,51C38.8,51 40,62 43.5,62C47.5,62 50,31 54,31C58,31 60.5,61 64.5,61C67.5,61 69,48 71,48C73,48 74.5,65 77.5,65.5L83,66"
+        android:strokeColor="#EDEDED"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="3.0" />
+
+    <!-- Precision peak reticle diamond -->
+    <path
+        android:fillColor="#28B4A0"
+        android:pathData="M54,28L57.5,31.5L54,35L50.5,31.5Z" />
+    <path
+        android:fillColor="#141415"
+        android:pathData="M54,30.2A1.3,1.3 0 1,0 54,32.8A1.3,1.3 0 1,0 54,30.2Z" />
+
+    <!-- Bottom Signal Teal lock indicator bar -->
+    <path
+        android:pathData="M45,81.5H63"
+        android:strokeColor="#28B4A0"
+        android:strokeLineCap="round"
+        android:strokeWidth="2.4" />
+</vector>
