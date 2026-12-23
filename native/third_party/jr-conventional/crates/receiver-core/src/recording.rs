@@ -17,12 +17,17 @@ use std::{
         Arc, Mutex,
     },
     thread::{self, JoinHandle},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 const QUEUE_FRAMES: usize = 2048;
 const SEGMENT_SAMPLES: u64 = 8000 * 60 * 30;
 const GAP_SAMPLES: u64 = 8000 * 5;
+// Voice-triggered sessions open their files only after this many PCM frames
+// (200 ms), so an isolated accepted frame leaves nothing on disk.
+const AUTO_TRIGGER_FRAMES: usize = 5;
+const AUTO_PENDING_LIMIT: usize = 4096;
+const AUTO_HISTORY: usize = 64;
 
 fn now() -> DateTime<Utc> {
     let t = SystemTime::now()
@@ -45,6 +50,14 @@ impl Default for OutputOptions {
             data_messages: false,
         }
     }
+}
+/// Voice-triggered recording: wait for decoded audio, write one session per
+/// burst of traffic, and close it after `hang` without audio.
+#[derive(Clone, Debug)]
+pub struct AutoTrigger {
+    pub hang: Duration,
+    /// Directories of finished sessions, oldest first (bounded).
+    pub completed: Arc<Mutex<Vec<String>>>,
 }
 enum Event {
     Audio(Audio),
@@ -70,6 +83,9 @@ pub struct RecordingStatus {
     pub data_messages: u64,
     pub options: OutputOptions,
     pub error: Option<String>,
+    /// True for voice-triggered recording ("armed" while waiting for audio).
+    pub auto: bool,
+    pub auto_sessions: u64,
 }
 impl Default for RecordingStatus {
     fn default() -> Self {
@@ -84,6 +100,8 @@ impl Default for RecordingStatus {
             data_messages: 0,
             options: OutputOptions::default(),
             error: None,
+            auto: false,
+            auto_sessions: 0,
         }
     }
 }
@@ -117,7 +135,7 @@ impl Recorder {
             return Err("保存する内容を 1 つ以上選択してください。".into());
         }
         let mut operation = self.operation.lock().unwrap();
-        if matches!(self.snapshot().state.as_str(), "recording" | "stopping") {
+        if matches!(self.snapshot().state.as_str(), "armed" | "recording" | "stopping") {
             return Err("すでに保存中です。保存を停止してから開始してください。".into());
         }
         self.sender.lock().unwrap().take();
@@ -180,6 +198,76 @@ impl Recorder {
         Ok(self.snapshot())
     }
 
+    /// Arm voice-triggered recording. All file creation happens on the writer
+    /// thread, so the first call never blocks DSP and loses no audio.
+    pub fn start_auto(
+        &self,
+        parent: &Path,
+        channels: &[ChannelConfig],
+        mut options: OutputOptions,
+        trigger: AutoTrigger,
+    ) -> Result<RecordingStatus, String> {
+        options.audio = true;
+        let mut operation = self.operation.lock().unwrap();
+        if matches!(self.snapshot().state.as_str(), "armed" | "recording" | "stopping") {
+            return Err("すでに保存中です。保存を停止してから開始してください。".into());
+        }
+        self.sender.lock().unwrap().take();
+        if let Some(h) = operation.take() {
+            let _ = h.join();
+        }
+        *self.status.lock().unwrap() = RecordingStatus {
+            state: "armed".into(),
+            options,
+            auto: true,
+            ..RecordingStatus::default()
+        };
+        let state = self.status.clone();
+        let (tx, rx) = mpsc::sync_channel::<Event>(QUEUE_FRAMES);
+        let mut session = AutoSession {
+            parent: parent.to_path_buf(),
+            channels: channels.to_vec(),
+            options,
+            trigger,
+            writer: None,
+            pending: Vec::new(),
+            pending_audio: 0,
+            last_audio: None,
+            state: state.clone(),
+        };
+        let handle = thread::Builder::new()
+            .name("reception-auto".into())
+            .spawn(move || {
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    loop {
+                        match rx.recv_timeout(Duration::from_millis(200)) {
+                            Ok(event) => session.event(event)?,
+                            Err(mpsc::RecvTimeoutError::Timeout) => session.idle()?,
+                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                        }
+                    }
+                    session.close(None)
+                }));
+                let mut s = state.lock().unwrap();
+                match result {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => s.error = Some(e),
+                    Err(_) => s.error = Some("自動録音の保存処理が異常終了しました。".into()),
+                }
+                s.state = if s.error.is_some() { "failed" } else { "idle" }.into();
+            })
+            .map_err(|e| {
+                let message = format!("保存処理を開始できません：{e}");
+                let mut s = self.status.lock().unwrap();
+                s.state = "failed".into();
+                s.error = Some(message.clone());
+                message
+            })?;
+        *operation = Some(handle);
+        *self.sender.lock().unwrap() = Some(Sender { options, tx });
+        Ok(self.snapshot())
+    }
+
     pub fn push(&self, audio: &Audio) {
         self.send(|o| o.audio.then(|| Event::Audio(audio.clone())));
     }
@@ -207,7 +295,7 @@ impl Recorder {
             };
             let mut s = self.status.lock().unwrap();
             s.error.get_or_insert_with(|| message.into());
-            if s.state == "recording" {
+            if matches!(s.state.as_str(), "armed" | "recording") {
                 s.state = "stopping".into();
             }
             sender.take();
@@ -219,7 +307,7 @@ impl Recorder {
         {
             let mut sender = self.sender.lock().unwrap();
             let mut s = self.status.lock().unwrap();
-            if s.state == "recording" {
+            if matches!(s.state.as_str(), "armed" | "recording") {
                 s.state = "stopping".into();
             }
             sender.take();
@@ -233,6 +321,114 @@ impl Recorder {
 impl Drop for Recorder {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+struct AutoSession {
+    parent: PathBuf,
+    channels: Vec<ChannelConfig>,
+    options: OutputOptions,
+    trigger: AutoTrigger,
+    writer: Option<Writer>,
+    pending: Vec<Event>,
+    pending_audio: usize,
+    last_audio: Option<Instant>,
+    state: Arc<Mutex<RecordingStatus>>,
+}
+impl AutoSession {
+    fn event(&mut self, event: Event) -> Result<(), String> {
+        self.expire()?;
+        let is_audio = matches!(event, Event::Audio(_));
+        if is_audio {
+            self.last_audio = Some(Instant::now());
+        }
+        if self.writer.is_some() {
+            return self.write(event);
+        }
+        // Telegrams alone never open a session; keep those around the voice.
+        if !is_audio && self.pending_audio == 0 {
+            return Ok(());
+        }
+        self.pending_audio += usize::from(is_audio);
+        self.pending.push(event);
+        if self.pending_audio < AUTO_TRIGGER_FRAMES {
+            if self.pending.len() > AUTO_PENDING_LIMIT {
+                self.pending.clear();
+                self.pending_audio = 0;
+            }
+            return Ok(());
+        }
+        let writer = Writer::create(&self.parent, &self.channels, self.options)?;
+        {
+            let mut s = self.state.lock().unwrap();
+            if s.state == "armed" {
+                s.state = "recording".into();
+            }
+            s.directory = Some(writer.directory.to_string_lossy().into());
+            s.started_at = Some(writer.started_at.clone());
+            s.finished_at = None;
+        }
+        self.writer = Some(writer);
+        self.pending_audio = 0;
+        for event in std::mem::take(&mut self.pending) {
+            self.write(event)?;
+        }
+        Ok(())
+    }
+    fn write(&mut self, event: Event) -> Result<(), String> {
+        let Some(writer) = &mut self.writer else {
+            return Ok(());
+        };
+        let written = writer.event(event);
+        {
+            let mut s = self.state.lock().unwrap();
+            s.files = writer.files;
+            s.pcm_samples = writer.pcm_samples;
+            s.raw_frames = writer.raw_frames;
+            s.data_messages = writer.data_messages;
+        }
+        written.or_else(|e| self.close(Some(e)))
+    }
+    fn idle(&mut self) -> Result<(), String> {
+        self.expire()?;
+        self.writer.as_mut().map_or(Ok(()), Writer::flush_jsonl)
+    }
+    fn expire(&mut self) -> Result<(), String> {
+        if self
+            .last_audio
+            .is_some_and(|t| t.elapsed() >= self.trigger.hang)
+        {
+            self.close(None)?;
+        }
+        Ok(())
+    }
+    /// Finalize the current session, if any, and wait for the next voice.
+    fn close(&mut self, error: Option<String>) -> Result<(), String> {
+        self.last_audio = None;
+        self.pending.clear();
+        self.pending_audio = 0;
+        let Some(writer) = self.writer.take() else {
+            return Ok(());
+        };
+        let directory = writer.directory.to_string_lossy().to_string();
+        let (_, _, error) = writer.finish(error);
+        if let Some(e) = error {
+            return Err(e);
+        }
+        {
+            let mut done = self.trigger.completed.lock().unwrap();
+            if done.len() == AUTO_HISTORY {
+                done.remove(0);
+            }
+            done.push(directory);
+        }
+        let mut s = self.state.lock().unwrap();
+        s.auto_sessions += 1;
+        s.finished_at = Some(now().to_rfc3339());
+        if s.state == "recording" {
+            s.state = "armed".into();
+        }
+        Ok(())
     }
 }
 
@@ -589,6 +785,53 @@ mod tests {
             .iter()
             .map(|p| i16::from_le_bytes(*p))
             .collect()
+    }
+    fn wait_for(what: &str, mut ready: impl FnMut() -> bool) {
+        let until = Instant::now() + Duration::from_secs(5);
+        while !ready() {
+            assert!(Instant::now() < until, "timed out: {what}");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+    #[test]
+    fn auto_recording_waits_for_voice_and_writes_one_session_per_call() {
+        let temp = Temp::new();
+        let channels = presets("east")[..2].to_vec();
+        let completed = Arc::new(Mutex::new(Vec::new()));
+        let r = Recorder::default();
+        let trigger = AutoTrigger {
+            hang: Duration::from_millis(300),
+            completed: completed.clone(),
+        };
+        let folders = || fs::read_dir(&temp.0).unwrap().count();
+        let s = r
+            .start_auto(&temp.0, &channels, OutputOptions::default(), trigger)
+            .unwrap();
+        assert_eq!((s.state.as_str(), s.auto), ("armed", true));
+        // A stray frame must not leave a session behind.
+        r.push(&pcm(&channels[0], 0, 0, 1));
+        thread::sleep(Duration::from_millis(700));
+        assert_eq!(folders(), 0);
+        // The frames that open the session are themselves recorded.
+        for i in 100..110 {
+            r.push(&pcm(&channels[0], 0, i, i as i16));
+        }
+        wait_for("recording", || r.snapshot().state == "recording");
+        wait_for("hang", || r.snapshot().state == "armed");
+        assert_eq!(completed.lock().unwrap().len(), 1);
+        let dir = PathBuf::from(&completed.lock().unwrap()[0]);
+        let wav = read_pcm(&dir.join("352537500Hz-000001.wav"));
+        assert_eq!(wav.len(), 3200);
+        assert_eq!((wav[0], wav[3199]), (100, 109));
+        assert!(!dir.join("INCOMPLETE").exists());
+        // The next call opens a new session; stopping finalizes it.
+        for i in 0..6 {
+            r.push(&pcm(&channels[1], 0, i, 7));
+        }
+        let s = r.stop();
+        assert_eq!((s.state.as_str(), s.auto_sessions), ("idle", 2));
+        assert_eq!(folders(), 2);
+        assert_eq!(completed.lock().unwrap().len(), 2);
     }
     #[test]
     fn multichannel_pcm_is_exact_with_gaps_and_resynchronization_in_separate_files() {

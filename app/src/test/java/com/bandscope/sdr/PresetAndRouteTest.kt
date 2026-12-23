@@ -9,6 +9,7 @@ import com.bandscope.sdr.nativebridge.JrOperationSummary
 import com.bandscope.sdr.nativebridge.JrReceivePreset
 import com.bandscope.sdr.nativebridge.JrReceivedMessage
 import com.bandscope.sdr.nativebridge.JrRoute
+import com.bandscope.sdr.nativebridge.JrSnapshot
 import com.bandscope.sdr.plugin.JrDataFormatter
 import com.bandscope.sdr.plugin.JrDigitalPluginHelper
 import org.junit.Assert.assertFalse
@@ -20,6 +21,7 @@ import com.bandscope.sdr.settings.DemodMode
 import com.bandscope.sdr.settings.JrCustomChannel
 import com.bandscope.sdr.settings.SettingsRepository
 import com.bandscope.sdr.settings.ThemeMode
+import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -345,5 +347,50 @@ class PresetAndRouteTest {
         val eff2 = JrDigitalPluginHelper.buildEffectiveCustomChannels(withOverlappingVfo)
         assertEquals(1, eff2.size)
         assertEquals("custom-150125000", eff2[0].id)
+    }
+
+    @Test
+    fun autoModesAreOffByDefaultAndSurviveSettingsRoundTrip() {
+        val file = tempFolder.newFile("auto_settings.json")
+        file.writeText("""{"jrPresetId":"west"}""")
+        val repo = SettingsRepository(file)
+        val old = repo.load()
+        assertFalse(old.jrAutoAcquire)
+        assertFalse(old.jrAutoRecord)
+        repo.save(old.copy(jrAutoAcquire = true, jrAutoRecord = true, jrAutoRecordHangSec = 12))
+        val loaded = repo.load()
+        assertTrue(loaded.jrAutoAcquire && loaded.jrAutoRecord)
+        assertEquals(12, loaded.jrAutoRecordHangSec)
+    }
+
+    @Test
+    fun privateRailPresetsUseBandScanOnlyWhileAutoAcquireIsOn() {
+        val presets = PresetRepository().builtInPresets()
+        val rail = presets.first { it.category == PresetCategory.PRIVATE_RAIL }
+        val fm = presets.first { it.category == PresetCategory.FM_BROADCAST }
+        val jr = presets.first { it.enableJrPlugin }
+        val auto = AppSettings(jrAutoAcquire = true)
+        assertTrue(JrDigitalPluginHelper.presetUsesBandScan(auto, rail))
+        assertFalse(JrDigitalPluginHelper.presetUsesBandScan(AppSettings(), rail))
+        assertFalse(JrDigitalPluginHelper.presetUsesBandScan(auto, fm))
+        assertFalse(JrDigitalPluginHelper.presetUsesBandScan(auto, jr))
+    }
+
+    @Test
+    fun nativeAutoSnapshotIsParsedAndSummarized() {
+        val json = Json { ignoreUnknownKeys = true }
+        val jr = json.decodeFromString<JrSnapshot>(
+            """{"active_preset_id":"east","auto_acquire":true,"acquired_group":"D5",
+               "acquired_channels":["352537500","352656250"],"auto_recorded":["/x/recording-1"],
+               "recording":{"state":"recording","auto":true,"auto_sessions":1}}""",
+        )
+        assertEquals("捕捉中: D5 (同期 2 波)", JrDigitalPluginHelper.autoAcquireSummary(jr))
+        assertFalse(jr.recording.isManualRecording)
+        assertEquals(listOf("/x/recording-1"), jr.autoRecorded)
+
+        val scan = json.decodeFromString<JrSnapshot>(
+            """{"active_preset_id":"custom","scan":{"active":true,"carriers":1,"probing_hz":[150125000.0]}}""",
+        )
+        assertEquals("判定中 150.12500", JrDigitalPluginHelper.autoAcquireSummary(scan))
     }
 }

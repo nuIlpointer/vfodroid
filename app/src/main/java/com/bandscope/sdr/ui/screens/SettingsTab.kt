@@ -406,6 +406,16 @@ fun SettingsTab(
                     onUpdateSettings { it.copy(jrRecordRawFrames = v) }
                 }
 
+                SettingSliderRow(
+                    label = "自動録音: 無音で区切るまで",
+                    valueText = "${settings.jrAutoRecordHangSec} 秒",
+                    value = settings.jrAutoRecordHangSec.toFloat(),
+                    range = 2f..30f,
+                    onChange = { v ->
+                        onUpdateSettings { it.copy(jrAutoRecordHangSec = v.roundToInt()) }
+                    },
+                )
+
                 Text("録音保存先", style = BandscopeType.meta, color = palette.textMuted)
                 Text(
                     text = settings.recordingFolderLabel.ifBlank {

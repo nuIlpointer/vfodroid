@@ -1,5 +1,6 @@
 mod demod;
 mod iq_recorder;
+mod band_scan;
 mod jr_plugin;
 mod sources;
 mod spectrum;
@@ -147,9 +148,15 @@ impl EngineShared {
         if iq.is_empty() {
             return;
         }
-        let jr_rt: Option<Arc<ActiveRuntime>> = self.jr.lock().unwrap().runtime_arc();
+        let (jr_rt, scanner): (Option<Arc<ActiveRuntime>>, _) = {
+            let jr = self.jr.lock().unwrap();
+            (jr.runtime_arc(), jr.scanner_arc())
+        };
         if let Some(ref rt) = jr_rt {
             rt.feed(iq);
+        }
+        if let Some(scanner) = scanner {
+            scanner.feed(iq);
         }
 
         let jr_owns = self.jr_owns_audio();
@@ -515,9 +522,15 @@ pub unsafe extern "system" fn Java_com_bandscope_sdr_nativebridge_SdrNativeEngin
     }
     let _ = std::panic::catch_unwind(|| {
         let h = unsafe { &*(ptr as *const EngineHandle) };
-        let rt = h.shared.jr.lock().unwrap().runtime_arc();
+        let (rt, scanner) = {
+            let jr = h.shared.jr.lock().unwrap();
+            (jr.runtime_arc(), jr.scanner_arc())
+        };
         if let Some(rt) = rt {
             rt.note_discontinuity();
+        }
+        if let Some(scanner) = scanner {
+            scanner.note_discontinuity();
         }
     });
 }
@@ -1008,6 +1021,42 @@ pub unsafe extern "system" fn Java_com_bandscope_sdr_nativebridge_SdrNativeEngin
     });
 }
 
+/// An empty `record_dir` turns voice-triggered recording off.
+#[no_mangle]
+pub unsafe extern "system" fn Java_com_bandscope_sdr_nativebridge_SdrNativeEngine_nativeSetJrAutoMode(
+    mut env: JNIEnv,
+    _class: JClass,
+    ptr: jlong,
+    auto_acquire: jboolean,
+    record_dir: JString,
+    raw_frames: jboolean,
+    data_messages: jboolean,
+    hang_seconds: jint,
+) {
+    if ptr == 0 {
+        return;
+    }
+    let dir = jstr(&mut env, &record_dir);
+    let _ = std::panic::catch_unwind(|| {
+        let h = unsafe { &*(ptr as *const EngineHandle) };
+        let has_in_band = {
+            let mut jr = h.shared.jr.lock().unwrap();
+            jr.set_auto_acquire(auto_acquire != 0);
+            jr.set_auto_record(
+                (!dir.is_empty()).then(|| PathBuf::from(&dir)),
+                OutputOptions {
+                    audio: true,
+                    raw_frames: raw_frames != 0,
+                    data_messages: data_messages != 0,
+                },
+                Duration::from_secs(hang_seconds.clamp(1, 120) as u64),
+            );
+            jr.has_in_band_channels()
+        };
+        h.shared.sync_jr_in_band_flag(has_in_band);
+    });
+}
+
 #[no_mangle]
 pub unsafe extern "system" fn Java_com_bandscope_sdr_nativebridge_SdrNativeEngine_nativePollJrSnapshotJson(
     mut env: JNIEnv,
@@ -1019,7 +1068,12 @@ pub unsafe extern "system" fn Java_com_bandscope_sdr_nativebridge_SdrNativeEngin
     }
     let json = std::panic::catch_unwind(|| {
         let h = unsafe { &*(ptr as *const EngineHandle) };
-        let params = h.shared.jr.lock().unwrap().snapshot_params();
+        let (params, has_in_band) = {
+            let mut jr = h.shared.jr.lock().unwrap();
+            jr.tick();
+            (jr.snapshot_params(), jr.has_in_band_channels())
+        };
+        h.shared.sync_jr_in_band_flag(has_in_band);
         let snap = params.build();
         serde_json::to_string(&snap).unwrap_or_else(|_| "{}".into())
     })

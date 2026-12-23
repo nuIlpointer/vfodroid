@@ -89,6 +89,8 @@ fun MonitorJrTab(
     onAddCurrentVfoChannel: () -> Unit,
     onToggleCustomChannel: (String, Boolean) -> Unit,
     onDeleteCustomChannel: (String) -> Unit,
+    onToggleAutoAcquire: (Boolean) -> Unit,
+    onToggleAutoRecord: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalBandscopeColors.current
@@ -104,8 +106,8 @@ fun MonitorJrTab(
             jrPresets.firstOrNull { it.id == settings.jrPresetId } ?: jrPresets.firstOrNull()
         }
     }
-    val enabledSet = remember(settings.jrEnabledChannels, activePreset) {
-        if (settings.jrEnabledChannels.isEmpty()) {
+    val enabledSet = remember(settings.jrEnabledChannels, activePreset, settings.jrAutoAcquire) {
+        if (settings.jrAutoAcquire || settings.jrEnabledChannels.isEmpty()) {
             activePreset?.channels?.map { it.id }?.toSet() ?: emptySet()
         } else {
             settings.jrEnabledChannels.toSet()
@@ -344,6 +346,34 @@ fun MonitorJrTab(
                         }
                     }
 
+                    AutoModeRow(
+                        title = "自動捕捉",
+                        detail = when {
+                            settings.jrAutoAcquire && telemetry.running ->
+                                JrDigitalPluginHelper.autoAcquireSummary(jrSnapshot)
+                            isCustomMode -> "受信帯域内で復調できる波を自動で追加"
+                            else -> "受信できた系統 (D5 など) を自動で復調"
+                        },
+                        active = settings.jrAutoAcquire && jrSnapshot.acquiredChannels.isNotEmpty(),
+                        checked = settings.jrAutoAcquire,
+                        onCheckedChange = onToggleAutoAcquire,
+                    )
+                    val rec = jrSnapshot.recording
+                    AutoModeRow(
+                        title = "自動録音",
+                        detail = when {
+                            !settings.jrAutoRecord -> "音声を復号できた通話だけを録音"
+                            rec.isManualRecording -> "手動録音中 (停止後に自動録音へ戻ります)"
+                            rec.auto && rec.state == "recording" ->
+                                "録音中 ${"%.1f".format(rec.pcmSamples / 8000.0)} 秒"
+                            rec.auto && rec.state == "failed" -> rec.error ?: "録音に失敗しました"
+                            else -> "音声待ち · 保存済み ${jrSnapshot.autoRecorded.size} 件"
+                        },
+                        active = rec.auto && rec.state == "recording",
+                        checked = settings.jrAutoRecord,
+                        onCheckedChange = onToggleAutoRecord,
+                    )
+
                     if (!isCustomMode &&
                         jrSnapshot.running &&
                         jrSnapshot.channels.isNotEmpty() &&
@@ -501,7 +531,7 @@ fun MonitorJrTab(
                                 )
                             }
 
-                            val isRecording = jrSnapshot.recording.state == "recording"
+                            val isRecording = jrSnapshot.recording.isManualRecording
                             Box(
                                 modifier = Modifier
                                     .height(36.dp)
@@ -543,7 +573,7 @@ fun MonitorJrTab(
                                 )
                             }
 
-                            val isRecording = jrSnapshot.recording.state == "recording"
+                            val isRecording = jrSnapshot.recording.isManualRecording
                             Box(
                                 modifier = Modifier
                                     .height(36.dp)
@@ -762,7 +792,27 @@ fun MonitorJrTab(
                         )
                     }
 
-                    if (!settings.jrCustomFollowVfo && settings.jrCustomChannels.isEmpty()) {
+                    items(jrSnapshot.channels.filter { it.auto }, key = { it.id }) { ch ->
+                        val hz = ch.frequencyHz.roundToLong()
+                        val isSelected = jrSnapshot.selectedChannel == ch.id
+                        JrChannelRow(
+                            label = "自動検出",
+                            freqHz = hz,
+                            format = ch.format,
+                            note = "",
+                            checked = true,
+                            selected = isSelected,
+                            status = ch,
+                            simpleMode = settings.jrSimpleList,
+                            onCheckedChange = null,
+                            onClickRow = {
+                                onPinJrChannel(if (isSelected && !jrSnapshot.autoSelectCall) null else ch.id)
+                            },
+                            onRegister = { onAddCustomChannel(hz, "", "slotted") },
+                        )
+                    }
+
+                    if (!settings.jrAutoAcquire && !settings.jrCustomFollowVfo && settings.jrCustomChannels.isEmpty()) {
                         item {
                             Box(
                                 modifier = Modifier
@@ -773,7 +823,7 @@ fun MonitorJrTab(
                                     .padding(BandscopeSpace.s16),
                             ) {
                                 Text(
-                                    text = "VFO 追従をオンにするか、周波数を追加して復調対象を登録してください",
+                                    text = "自動捕捉か VFO 追従をオンにするか、周波数を追加して復調対象を登録してください",
                                     style = BandscopeType.secondary,
                                     color = palette.textMuted,
                                 )
@@ -912,6 +962,44 @@ fun MonitorJrTab(
                 showAddCustomDialog = false
                 onAddCustomChannel(hz, label, fmt)
             },
+        )
+    }
+}
+
+@Composable
+private fun AutoModeRow(
+    title: String,
+    detail: String,
+    active: Boolean,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    val palette = LocalBandscopeColors.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(text = title, style = BandscopeType.bodyMedium, color = palette.textPrimary)
+            Text(
+                text = detail,
+                style = BandscopeType.meta,
+                color = if (active) palette.accent else palette.textMuted,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Spacer(modifier = Modifier.width(BandscopeSpace.s8))
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = palette.accentInk,
+                checkedTrackColor = palette.accent,
+                uncheckedThumbColor = palette.textMuted,
+                uncheckedTrackColor = palette.raised,
+            ),
         )
     }
 }
@@ -1491,9 +1579,10 @@ private fun JrChannelRow(
     selected: Boolean,
     status: JrChannelStatus?,
     simpleMode: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
+    onCheckedChange: ((Boolean) -> Unit)?,
     onClickRow: () -> Unit,
     onDelete: (() -> Unit)? = null,
+    onRegister: (() -> Unit)? = null,
 ) {
     val palette = LocalBandscopeColors.current
     val dotColor = when {
@@ -1530,6 +1619,7 @@ private fun JrChannelRow(
                 Checkbox(
                     checked = checked,
                     onCheckedChange = onCheckedChange,
+                    enabled = onCheckedChange != null,
                     modifier = Modifier.size(28.dp),
                     colors = CheckboxDefaults.colors(
                         checkedColor = palette.accent,
@@ -1560,6 +1650,17 @@ private fun JrChannelRow(
                     style = BandscopeType.metaMono,
                     color = if (selected) palette.accent else palette.textSecondary,
                 )
+                if (onRegister != null) {
+                    Text(
+                        text = "登録",
+                        style = BandscopeType.meta,
+                        color = palette.accent,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(BandscopeRadius.keycap))
+                            .clickable { onRegister() }
+                            .padding(horizontal = BandscopeSpace.s8, vertical = 2.dp),
+                    )
+                }
                 if (onDelete != null) {
                     Icon(
                         imageVector = BandscopeIcons.Trash,

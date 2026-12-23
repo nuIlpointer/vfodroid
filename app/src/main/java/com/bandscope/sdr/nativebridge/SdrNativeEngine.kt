@@ -101,6 +101,7 @@ data class JrChannelStatus(
     @SerialName("audio_drops") val audioDrops: Long = 0,
     val messages: List<JrReceivedMessage> = emptyList(),
     @SerialName("operation_monitor") val operationMonitor: JrOperationReception? = null,
+    val auto: Boolean = false,
 )
 
 @Serializable
@@ -114,6 +115,18 @@ data class JrRecordingStatus(
     @SerialName("raw_frames") val rawFrames: Long = 0,
     @SerialName("data_messages") val dataMessages: Long = 0,
     val error: String? = null,
+    val auto: Boolean = false,
+    @SerialName("auto_sessions") val autoSessions: Long = 0,
+) {
+    /** 手動録音中か (自動録音の待機・録音中は含まない) */
+    val isManualRecording: Boolean get() = state == "recording" && !auto
+}
+
+@Serializable
+data class JrScanStatus(
+    val active: Boolean = false,
+    val carriers: Int = 0,
+    @SerialName("probing_hz") val probingHz: List<Double> = emptyList(),
 )
 
 @Serializable
@@ -137,6 +150,11 @@ data class JrSnapshot(
     @SerialName("operation_monitor") val operationMonitor: JrOperationReception? = null,
     val recording: JrRecordingStatus = JrRecordingStatus(),
     val error: String? = null,
+    @SerialName("auto_acquire") val autoAcquire: Boolean = false,
+    @SerialName("acquired_group") val acquiredGroup: String? = null,
+    @SerialName("acquired_channels") val acquiredChannels: List<String> = emptyList(),
+    val scan: JrScanStatus = JrScanStatus(),
+    @SerialName("auto_recorded") val autoRecorded: List<String> = emptyList(),
 )
 
 @Serializable
@@ -264,6 +282,16 @@ object SdrNativeEngine {
     )
 
     external fun nativeSetJrCustomChannelsJson(ptr: Long, channelsJson: String)
+
+    /** recordDir が空なら音声トリガー録音は無効 */
+    external fun nativeSetJrAutoMode(
+        ptr: Long,
+        autoAcquire: Boolean,
+        recordDir: String,
+        rawFrames: Boolean,
+        dataMessages: Boolean,
+        hangSeconds: Int,
+    )
 
     external fun nativePollJrSnapshotJson(ptr: Long): String
 

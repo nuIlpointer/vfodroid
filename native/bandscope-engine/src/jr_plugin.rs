@@ -1,9 +1,10 @@
+use crate::band_scan::{BandScanner, ScanStatus, SAME_CHANNEL_HZ};
 use jr_conventional_dsp::Complex32;
 use receiver_core::{
     data::{Format, OperationReception, Stats},
     pipeline::{Audio, ChannelConfig, Pipeline, Received, Status},
     presets::{self, ReceivePreset},
-    recording::{OutputOptions, Recorder, RecordingStatus},
+    recording::{AutoTrigger, OutputOptions, Recorder, RecordingStatus},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -21,6 +22,12 @@ use std::{
 
 pub const CUSTOM_PRESET_ID: &str = "custom";
 const MAX_CUSTOM_CHANNELS: usize = 64;
+/// Channels found by the band scanner that are kept at the same time.
+const MAX_AUTO_CHANNELS: usize = 24;
+/// A channel counts as received this long after its last frame lock.
+const ACQUIRED_HOLD: Duration = Duration::from_secs(3);
+/// How long another group must be clearly better before the focus moves.
+const FOCUS_CHALLENGE: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug, Deserialize)]
 struct CustomChannelInput {
@@ -50,6 +57,92 @@ fn channel_configs_equal(a: &[ChannelConfig], b: &[ChannelConfig]) -> bool {
                     (Format::Common, Format::Common) | (Format::Slotted, Format::Slotted)
                 )
         })
+}
+
+/// "D5 音声第1波" -> "D5": the two voice waves and the data wave of one system.
+fn channel_group(label: &str) -> Option<&str> {
+    let head = label.split_whitespace().next()?;
+    let digits = head.strip_prefix('D')?;
+    (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())).then_some(head)
+}
+
+fn is_auto_channel(id: &str) -> bool {
+    id.starts_with("auto-")
+}
+
+#[derive(Clone, Debug)]
+struct AutoRecord {
+    dir: PathBuf,
+    options: OutputOptions,
+    hang: Duration,
+}
+
+/// Which channels are really being received, and which D system leads.
+#[derive(Default)]
+struct Acquisition {
+    seen: HashMap<String, Instant>,
+    focus: Option<String>,
+    challenger: Option<(String, Instant)>,
+    fed: (u64, u64, Option<Instant>),
+}
+
+struct LockedChannel {
+    id: String,
+    group: Option<String>,
+    evm: f64,
+}
+
+impl Acquisition {
+    fn update(&mut self, locked: &[LockedChannel], focus_busy: bool, now: Instant) {
+        for c in locked {
+            self.seen.insert(c.id.clone(), now);
+        }
+        self.seen
+            .retain(|_, t| now.duration_since(*t) < ACQUIRED_HOLD);
+
+        let mut groups: HashMap<&str, (f64, u32)> = HashMap::new();
+        for c in locked {
+            if let Some(g) = &c.group {
+                let e = groups.entry(g).or_default();
+                e.0 += c.evm;
+                e.1 += 1;
+            }
+        }
+        let best = groups
+            .iter()
+            .map(|(g, (sum, n))| (*g, sum / f64::from(*n)))
+            .min_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(b.0)));
+        let Some((best, best_evm)) = best else {
+            self.challenger = None;
+            return;
+        };
+        let current = self
+            .focus
+            .as_deref()
+            .map(|f| (f, groups.get(f).map(|(sum, n)| sum / f64::from(*n))));
+        let better = match current {
+            None => {
+                self.focus = Some(best.to_string());
+                false
+            }
+            Some((f, _)) if f == best => false,
+            // Gone, or clearly worse than the best one.
+            Some((_, evm)) => evm.is_none_or(|e| best_evm < 0.7 * e),
+        };
+        if !better || focus_busy {
+            self.challenger = None;
+            return;
+        }
+        match &self.challenger {
+            Some((g, since)) if g == best => {
+                if now.duration_since(*since) >= FOCUS_CHALLENGE {
+                    self.focus = Some(best.to_string());
+                    self.challenger = None;
+                }
+            }
+            _ => self.challenger = Some((best.to_string(), now)),
+        }
+    }
 }
 
 const CALL_GAP_US: u64 = 1_000_000;
@@ -195,6 +288,8 @@ pub struct JrChannelSnapshot {
     pub audio_drops: u64,
     pub messages: Vec<Received>,
     pub operation_monitor: Option<OperationReception>,
+    /// Added by the band scanner rather than by the user or a preset.
+    pub auto: bool,
 }
 
 #[derive(Clone, Serialize)]
@@ -218,6 +313,12 @@ pub struct JrSnapshot {
     pub operation_monitor: Option<OperationReception>,
     pub recording: RecordingStatus,
     pub error: Option<String>,
+    pub auto_acquire: bool,
+    pub acquired_group: Option<String>,
+    pub acquired_channels: Vec<String>,
+    pub scan: ScanStatus,
+    /// Finished voice-triggered session directories, oldest first.
+    pub auto_recorded: Vec<String>,
 }
 
 struct WidebandDecimator {
@@ -390,6 +491,8 @@ pub struct ActiveRuntime {
     group_channel_lists: Vec<Vec<Arc<Mutex<SharedChannelState>>>>,
     handles: Mutex<Vec<JoinHandle<()>>>,
     error: Arc<Mutex<Option<String>>>,
+    /// Channels whose calls win automatic selection.
+    focus: Mutex<HashSet<String>>,
 }
 
 impl ActiveRuntime {
@@ -747,6 +850,7 @@ impl ActiveRuntime {
             group_channel_lists,
             handles: Mutex::new(handles),
             error,
+            focus: Mutex::new(HashSet::new()),
         })
     }
 
@@ -792,6 +896,13 @@ impl ActiveRuntime {
                 Err(TrySendError::Disconnected(_)) => {}
             }
         }
+    }
+
+    fn configs(&self) -> Vec<ChannelConfig> {
+        self.channels
+            .iter()
+            .map(|c| c.lock().unwrap().config.clone())
+            .collect()
     }
 
     pub fn note_discontinuity(&self) {
@@ -1089,7 +1200,13 @@ fn resolve_selected_channel_with(
     auto_select_call: bool,
     pinned_channel: Option<&String>,
 ) -> (Option<String>, Vec<String>) {
-    let (preferred, active_calls) = rt.monitor.lock().unwrap().snapshot();
+    let (mut preferred, active_calls) = rt.monitor.lock().unwrap().snapshot();
+    {
+        let focus = rt.focus.lock().unwrap();
+        if let Some(id) = active_calls.iter().find(|id| focus.contains(*id)) {
+            preferred = Some(id.clone());
+        }
+    }
     let selected_channel = if !auto_select_call {
         pinned_channel.cloned()
     } else {
@@ -1195,6 +1312,11 @@ pub struct JrSnapshotParams {
     last_error: Option<String>,
     fallback_configs: Vec<ChannelConfig>,
     runtime: Option<Arc<ActiveRuntime>>,
+    auto_acquire: bool,
+    acquired_group: Option<String>,
+    acquired_channels: Vec<String>,
+    scan: ScanStatus,
+    auto_recorded: Vec<String>,
 }
 
 impl JrSnapshotParams {
@@ -1204,6 +1326,7 @@ impl JrSnapshotParams {
                 .fallback_configs
                 .into_iter()
                 .map(|c| JrChannelSnapshot {
+                    auto: is_auto_channel(&c.id),
                     id: c.id,
                     label: c.label,
                     frequency_hz: c.frequency_hz,
@@ -1247,6 +1370,11 @@ impl JrSnapshotParams {
                 operation_monitor: None,
                 recording: RecordingStatus::default(),
                 error: self.last_error,
+                auto_acquire: self.auto_acquire,
+                acquired_group: self.acquired_group,
+                acquired_channels: self.acquired_channels,
+                scan: self.scan,
+                auto_recorded: self.auto_recorded,
             };
         };
 
@@ -1274,6 +1402,7 @@ impl JrSnapshotParams {
                 }
             }
             ch_snapshots.push(JrChannelSnapshot {
+                auto: is_auto_channel(&ch.config.id),
                 id: ch.config.id.clone(),
                 label: ch.config.label.clone(),
                 frequency_hz: ch.config.frequency_hz,
@@ -1333,6 +1462,11 @@ impl JrSnapshotParams {
             operation_monitor: latest_op_monitor,
             recording: rt.recorder.snapshot(),
             error: err,
+            auto_acquire: self.auto_acquire,
+            acquired_group: self.acquired_group,
+            acquired_channels: self.acquired_channels,
+            scan: self.scan,
+            auto_recorded: self.auto_recorded,
         }
     }
 }
@@ -1352,6 +1486,13 @@ pub struct JrPluginManager {
     recording_dir: Option<PathBuf>,
     recording_options: OutputOptions,
     last_error: Option<String>,
+    auto_acquire: bool,
+    acquisition: Acquisition,
+    auto_channels: Vec<ChannelConfig>,
+    found: Vec<f64>,
+    scanner: Option<Arc<BandScanner>>,
+    auto_record: Option<AutoRecord>,
+    auto_recorded: Arc<Mutex<Vec<String>>>,
     #[cfg(test)]
     test_drainer: JrAudioDrainer,
 }
@@ -1386,6 +1527,13 @@ impl JrPluginManager {
             recording_dir: None,
             recording_options: OutputOptions::default(),
             last_error: None,
+            auto_acquire: false,
+            acquisition: Acquisition::default(),
+            auto_channels: Vec::new(),
+            found: Vec::new(),
+            scanner: None,
+            auto_record: None,
+            auto_recorded: Arc::default(),
             #[cfg(test)]
             test_drainer: JrAudioDrainer::new(),
         }
@@ -1411,8 +1559,21 @@ impl JrPluginManager {
         self.enabled && self.runtime.is_some()
     }
 
+    pub fn scanner_arc(&self) -> Option<Arc<BandScanner>> {
+        self.scanner.clone()
+    }
+
+    fn scanning_mode(&self) -> bool {
+        self.auto_acquire && self.active_preset_id == CUSTOM_PRESET_ID
+    }
+
+    /// Whether digital audio replaces the analog demodulator. While scanning,
+    /// analog stays audible until a digital channel is actually received.
     pub fn has_in_band_channels(&self) -> bool {
         self.enabled
+            && !(self.scanning_mode()
+                && self.auto_select_call
+                && self.acquisition.seen.is_empty())
             && self
                 .runtime
                 .as_ref()
@@ -1510,13 +1671,14 @@ impl JrPluginManager {
         self.custom_channels = parsed;
         if self.active_preset_id == CUSTOM_PRESET_ID {
             if let Some(pin) = self.pinned_channel.as_deref() {
-                if !self.custom_channels.iter().any(|c| c.id == pin) {
+                if !self.active_configs().iter().any(|c| c.id == pin) {
                     self.pinned_channel = None;
                 }
             }
             if self.enabled {
                 self.rebuild_runtime_if_needed();
             }
+            self.update_known_channels();
         }
         Ok(())
     }
@@ -1553,26 +1715,210 @@ impl JrPluginManager {
             }
         }
         self.auto_select_call = auto_select;
-        let is_custom = self.active_preset_id == CUSTOM_PRESET_ID;
-        self.pinned_channel = pinned.filter(|s| {
-            !s.is_empty()
-                && if is_custom {
-                    self.custom_channels.iter().any(|c| c.id == *s)
-                } else {
-                    self.enabled_channel_ids.contains(s)
-                }
-        });
+        let configs = self.active_configs();
+        self.pinned_channel = pinned.filter(|s| configs.iter().any(|c| c.id == *s));
 
         if self.enabled != enabled {
             self.enabled = enabled;
             if !enabled {
                 self.stop_runtime();
+                self.sync_scanner(true);
                 return;
             }
             need_rebuild = true;
         }
         if enabled && (need_rebuild || self.runtime.is_none()) {
             self.rebuild_runtime_if_needed();
+        }
+        self.sync_scanner(false);
+    }
+
+    /// Follow whatever is receivable: every wave of a JR preset regardless of
+    /// the manual selection, or any compatible carrier in custom mode.
+    pub fn set_auto_acquire(&mut self, enabled: bool) {
+        if self.auto_acquire == enabled {
+            return;
+        }
+        let before = self.active_configs();
+        self.auto_acquire = enabled;
+        self.acquisition = Acquisition::default();
+        self.found.clear();
+        if !enabled {
+            self.auto_channels.clear();
+        }
+        if let Some(rt) = &self.runtime {
+            rt.focus.lock().unwrap().clear();
+        }
+        let after = self.active_configs();
+        if let Some(pin) = self.pinned_channel.as_deref() {
+            if !after.iter().any(|c| c.id == pin) {
+                self.pinned_channel = None;
+            }
+        }
+        if self.enabled && !channel_configs_equal(&before, &after) {
+            self.rebuild_runtime_if_needed();
+        }
+        self.sync_scanner(false);
+    }
+
+    fn sync_scanner(&mut self, restart: bool) {
+        let wanted = self.enabled && self.scanning_mode();
+        if restart || !wanted {
+            self.scanner = None;
+        }
+        if wanted && self.scanner.is_none() {
+            let known = self.active_configs().iter().map(|c| c.frequency_hz).collect();
+            match BandScanner::start(self.input_rate, self.input_center_hz, known) {
+                Ok(s) => self.scanner = Some(Arc::new(s)),
+                Err(e) => self.last_error = Some(e),
+            }
+        }
+    }
+
+    fn update_known_channels(&self) {
+        if let Some(s) = &self.scanner {
+            s.set_known(self.active_configs().iter().map(|c| c.frequency_hz).collect());
+        }
+    }
+
+    /// Periodic housekeeping, driven by the snapshot poll.
+    pub fn tick(&mut self) {
+        if !self.enabled || !self.auto_acquire {
+            return;
+        }
+        if let Some(s) = &self.scanner {
+            self.found.extend(s.take_confirmed());
+        }
+        if !self.found.is_empty() {
+            // Adding a channel restarts the decoders, so never cut a call.
+            let busy = self
+                .runtime
+                .as_ref()
+                .is_some_and(|rt| rt.monitor.lock().unwrap().snapshot().0.is_some());
+            if !busy {
+                let found = std::mem::take(&mut self.found);
+                self.adopt(&found);
+            }
+        }
+        self.update_acquisition(Instant::now());
+    }
+
+    fn adopt(&mut self, found: &[f64]) {
+        let mut changed = false;
+        for &frequency_hz in found {
+            let known = self.active_configs();
+            if known
+                .iter()
+                .any(|c| (c.frequency_hz - frequency_hz).abs() < SAME_CHANNEL_HZ)
+            {
+                continue;
+            }
+            if self.auto_channels.len() >= MAX_AUTO_CHANNELS {
+                // Drop the oldest one that is not being received now.
+                let seen = &self.acquisition.seen;
+                let Some(old) = self
+                    .auto_channels
+                    .iter()
+                    .position(|c| !seen.contains_key(&c.id))
+                else {
+                    break;
+                };
+                self.auto_channels.remove(old);
+            }
+            self.auto_channels.push(ChannelConfig {
+                id: format!("auto-{}", frequency_hz as u64),
+                label: format!("自動検出 {:.5}", frequency_hz / 1e6),
+                frequency_hz,
+                format: Format::Slotted,
+            });
+            changed = true;
+        }
+        if changed {
+            self.rebuild_runtime_if_needed();
+            self.update_known_channels();
+        }
+    }
+
+    fn update_acquisition(&mut self, now: Instant) {
+        let Some(rt) = self.runtime.clone() else {
+            return;
+        };
+        // Lock flags freeze when the input stops, so require fresh samples.
+        let samples = rt.feed_state.lock().unwrap().samples_processed;
+        let fed = &mut self.acquisition.fed;
+        if (fed.0, fed.1) != (rt.generation, samples) {
+            *fed = (rt.generation, samples, (samples > 0).then_some(now));
+        }
+        let live = fed
+            .2
+            .is_some_and(|t| now.duration_since(t) < Duration::from_secs(1));
+        let mut locked = Vec::new();
+        if live {
+            for ch in &rt.channels {
+                let ch = ch.lock().unwrap();
+                if ch.in_band && ch.status.frame_locked {
+                    locked.push(LockedChannel {
+                        id: ch.config.id.clone(),
+                        group: channel_group(&ch.config.label).map(String::from),
+                        evm: ch.status.evm_percent,
+                    });
+                }
+            }
+        }
+        let busy = {
+            let calls = rt.monitor.lock().unwrap().snapshot().1;
+            let focus = rt.focus.lock().unwrap();
+            calls.iter().any(|id| focus.contains(id))
+        };
+        self.acquisition.update(&locked, busy, now);
+        let focus = self.acquisition.focus.clone();
+        *rt.focus.lock().unwrap() = self
+            .active_configs()
+            .into_iter()
+            .filter(|c| focus.is_some() && channel_group(&c.label) == focus.as_deref())
+            .map(|c| c.id)
+            .collect();
+    }
+
+    /// `None` turns voice-triggered recording off.
+    pub fn set_auto_record(&mut self, dir: Option<PathBuf>, options: OutputOptions, hang: Duration) {
+        let next = dir.map(|dir| AutoRecord { dir, options, hang });
+        let same = match (&self.auto_record, &next) {
+            (None, None) => true,
+            (Some(a), Some(b)) => {
+                a.dir == b.dir
+                    && a.hang == b.hang
+                    && a.options.raw_frames == b.options.raw_frames
+                    && a.options.data_messages == b.options.data_messages
+            }
+            _ => false,
+        };
+        if same {
+            return;
+        }
+        self.auto_record = next;
+        // A manual recording keeps running; auto resumes when it stops.
+        if self.recording_dir.is_none() {
+            if let Some(rt) = self.runtime.clone() {
+                rt.recorder.stop();
+                self.arm_auto_record(&rt);
+            }
+        }
+    }
+
+    fn arm_auto_record(&mut self, rt: &ActiveRuntime) {
+        let Some(auto) = &self.auto_record else {
+            return;
+        };
+        let trigger = AutoTrigger {
+            hang: auto.hang,
+            completed: self.auto_recorded.clone(),
+        };
+        let armed = rt
+            .recorder
+            .start_auto(&auto.dir, &rt.configs(), auto.options, trigger);
+        if let Err(e) = armed {
+            self.last_error = Some(e);
         }
     }
 
@@ -1581,30 +1927,46 @@ impl JrPluginManager {
             || (center_hz - self.input_center_hz).abs() > 1.0;
         self.input_rate = rate;
         self.input_center_hz = center_hz;
+        if changed {
+            self.found.clear();
+            self.auto_channels
+                .retain(|c| (c.frequency_hz - center_hz).abs() + 4200.0 < rate / 2.0);
+        }
         if changed && self.enabled {
             self.rebuild_runtime_if_needed();
+            self.sync_scanner(true);
         }
     }
 
     pub fn start_recording(&mut self, dir: PathBuf, opts: OutputOptions) -> Result<RecordingStatus, String> {
-        self.recording_dir = Some(dir.clone());
-        self.recording_options = opts;
         let rt = self
             .runtime
-            .as_ref()
+            .clone()
             .ok_or_else(|| "JR-D プラグインを有効にして受信を開始してから録音してください".to_string())?;
-        let configs: Vec<_> = rt
-            .channels
-            .iter()
-            .map(|c| c.lock().unwrap().config.clone())
-            .collect();
-        rt.recorder.start_with_options(&dir, &configs, opts)
+        if rt.recorder.snapshot().auto {
+            rt.recorder.stop();
+        }
+        match rt.recorder.start_with_options(&dir, &rt.configs(), opts) {
+            Ok(status) => {
+                self.recording_dir = Some(dir);
+                self.recording_options = opts;
+                Ok(status)
+            }
+            Err(e) => {
+                if self.recording_dir.is_none() {
+                    self.arm_auto_record(&rt);
+                }
+                Err(e)
+            }
+        }
     }
 
     pub fn stop_recording(&mut self) -> RecordingStatus {
         self.recording_dir = None;
-        if let Some(rt) = &self.runtime {
-            rt.recorder.stop()
+        if let Some(rt) = self.runtime.clone() {
+            let status = rt.recorder.stop();
+            self.arm_auto_record(&rt);
+            status
         } else {
             RecordingStatus::default()
         }
@@ -1612,7 +1974,17 @@ impl JrPluginManager {
 
     fn active_configs(&self) -> Vec<ChannelConfig> {
         if self.active_preset_id == CUSTOM_PRESET_ID {
-            return self.custom_channels.clone();
+            let mut configs = self.custom_channels.clone();
+            for c in &self.auto_channels {
+                if configs.len() < MAX_CUSTOM_CHANNELS
+                    && !configs
+                        .iter()
+                        .any(|k| (k.frequency_hz - c.frequency_hz).abs() < SAME_CHANNEL_HZ)
+                {
+                    configs.push(c.clone());
+                }
+            }
+            return configs;
         }
         let Some(preset) = self.presets.iter().find(|p| p.id == self.active_preset_id) else {
             return Vec::new();
@@ -1620,7 +1992,7 @@ impl JrPluginManager {
         preset
             .channels
             .iter()
-            .filter(|c| self.enabled_channel_ids.contains(&c.id))
+            .filter(|c| self.auto_acquire || self.enabled_channel_ids.contains(&c.id))
             .cloned()
             .collect()
     }
@@ -1640,14 +2012,14 @@ impl JrPluginManager {
         match ActiveRuntime::start(gen, self.input_rate, self.input_center_hz, &configs) {
             Ok(rt) => {
                 if let Some(dir) = &self.recording_dir {
-                    let cfgs: Vec<_> = rt
-                        .channels
-                        .iter()
-                        .map(|c| c.lock().unwrap().config.clone())
-                        .collect();
-                    if let Err(e) = rt.recorder.start_with_options(dir, &cfgs, self.recording_options) {
+                    if let Err(e) =
+                        rt.recorder
+                            .start_with_options(dir, &rt.configs(), self.recording_options)
+                    {
                         self.last_error = Some(e);
                     }
+                } else {
+                    self.arm_auto_record(&rt);
                 }
                 self.runtime = Some(Arc::new(rt));
             }
@@ -1683,6 +2055,19 @@ impl JrPluginManager {
             last_error: self.last_error.clone(),
             fallback_configs,
             runtime: self.runtime.clone(),
+            auto_acquire: self.auto_acquire,
+            acquired_group: self
+                .acquisition
+                .focus
+                .clone()
+                .filter(|_| !self.acquisition.seen.is_empty()),
+            acquired_channels: {
+                let mut ids: Vec<_> = self.acquisition.seen.keys().cloned().collect();
+                ids.sort();
+                ids
+            },
+            scan: self.scanner.as_ref().map(|s| s.status()).unwrap_or_default(),
+            auto_recorded: self.auto_recorded.lock().unwrap().clone(),
         }
     }
 
@@ -2068,5 +2453,129 @@ mod tests {
         let east_snap = mgr.snapshot();
         assert_eq!(east_snap.active_preset_id, "east");
         assert_eq!(east_snap.channels.len(), 22);
+    }
+
+    fn locked(id: &str, group: &str, evm: f64) -> LockedChannel {
+        LockedChannel {
+            id: id.into(),
+            group: Some(group.into()),
+            evm,
+        }
+    }
+
+    #[test]
+    fn focus_follows_the_received_system_with_hysteresis() {
+        assert_eq!(channel_group("D5 音声第1波"), Some("D5"));
+        assert_eq!(channel_group("旅客一斉情報"), None);
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        let mut a = Acquisition::default();
+        a.update(&[locked("x", "D5", 10.0)], false, at(0));
+        assert_eq!(a.focus.as_deref(), Some("D5"));
+        // Slightly better is not enough; clearly better must last and may not
+        // interrupt a call.
+        a.update(&[locked("x", "D5", 10.0), locked("y", "D3", 9.0)], false, at(1));
+        a.update(&[locked("x", "D5", 10.0), locked("y", "D3", 9.0)], false, at(8));
+        assert_eq!(a.focus.as_deref(), Some("D5"));
+        a.update(&[locked("x", "D5", 20.0), locked("y", "D3", 9.0)], false, at(9));
+        a.update(&[locked("x", "D5", 20.0), locked("y", "D3", 9.0)], true, at(15));
+        assert_eq!(a.focus.as_deref(), Some("D5"));
+        a.update(&[locked("y", "D3", 9.0)], false, at(16));
+        a.update(&[locked("y", "D3", 9.0)], false, at(21));
+        assert_eq!(a.focus.as_deref(), Some("D3"));
+        a.update(&[], false, at(30));
+        assert!(a.seen.is_empty());
+    }
+
+    #[test]
+    fn auto_acquire_overrides_the_manual_wave_selection_of_a_preset() {
+        let mut mgr = JrPluginManager::new();
+        mgr.set_stream_params(240_000.0, 352_603_125.0);
+        let one = HashSet::from(["352556250".to_string()]);
+        mgr.configure(true, "east", Some(one.clone()), true, None);
+        assert_eq!(mgr.snapshot().channels.len(), 1);
+        mgr.set_auto_acquire(true);
+        assert_eq!(mgr.snapshot().channels.len(), 22);
+        let generation = mgr.runtime.as_ref().unwrap().generation;
+        mgr.set_auto_acquire(true);
+        mgr.configure(true, "east", Some(one), true, None);
+        assert_eq!(mgr.runtime.as_ref().unwrap().generation, generation);
+        assert!(mgr.scanner.is_none());
+        mgr.set_auto_acquire(false);
+        assert_eq!(mgr.snapshot().channels.len(), 1);
+    }
+
+    /// Feeds at real-time pace while polling like the app does.
+    fn play(mgr: &mut JrPluginManager, iq: &[Complex32], rate: f64) {
+        for block in iq.chunks((rate * 0.04) as usize) {
+            if let Some(rt) = mgr.runtime_arc() {
+                rt.feed(block);
+            }
+            if let Some(s) = mgr.scanner_arc() {
+                s.feed(block);
+            }
+            mgr.tick();
+            thread::sleep(Duration::from_millis(40));
+        }
+    }
+
+    #[test]
+    fn scans_adopts_and_records_a_private_railway_call_end_to_end() {
+        use crate::band_scan::test_signal::{add_pi4dqpsk, noise, voice_bits};
+        let (rate, center) = (240_000.0, 150_100_000.0);
+        let dir = std::env::temp_dir().join(format!("vfodroid-auto-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+
+        let mut mgr = JrPluginManager::new();
+        mgr.set_stream_params(rate, center);
+        mgr.set_auto_acquire(true);
+        mgr.set_auto_record(
+            Some(dir.clone()),
+            OutputOptions::default(),
+            Duration::from_secs(1),
+        );
+        mgr.configure(true, CUSTOM_PRESET_ID, None, true, None);
+        assert!(mgr.runtime.is_none(), "nothing registered yet");
+        assert!(!mgr.has_in_band_channels(), "analog must stay audible");
+
+        let mut iq = noise((rate * 5.0) as usize, 0.002);
+        add_pi4dqpsk(&mut iq, &voice_bits(125), rate, 25_000.0, 0.05);
+        play(&mut mgr, &iq, rate);
+
+        let snap = mgr.snapshot();
+        assert_eq!(snap.channels.len(), 1);
+        let ch = &snap.channels[0];
+        assert_eq!((ch.frequency_hz, ch.auto), (150_125_000.0, true));
+        assert!(ch.voice_frames > 50, "voice frames: {}", ch.voice_frames);
+        assert_eq!(snap.selected_channel.as_deref(), Some("auto-150125000"));
+        assert_eq!((snap.recording.state.as_str(), snap.recording.auto), ("recording", true));
+        assert!(mgr.has_in_band_channels());
+
+        // Silence: the session closes by itself and analog audio returns.
+        play(&mut mgr, &noise((rate * 4.5) as usize, 0.002), rate);
+        let snap = mgr.snapshot();
+        assert_eq!(snap.recording.state, "armed");
+        assert_eq!(snap.auto_recorded.len(), 1);
+        assert!(PathBuf::from(&snap.auto_recorded[0])
+            .join("150125000Hz-000001.wav")
+            .is_file());
+        assert!(!mgr.has_in_band_channels());
+
+        // Manual recording takes over and auto recording is armed again after.
+        let manual = mgr.start_recording(dir.clone(), OutputOptions::default()).unwrap();
+        assert!(!manual.auto);
+        mgr.stop_recording();
+        let rec = mgr.snapshot().recording;
+        assert_eq!((rec.state.as_str(), rec.auto), ("armed", true));
+
+        // Registering the found frequency replaces the automatic entry.
+        mgr.set_custom_channels_json(
+            r#"[{"id":"mine","label":"Mine","frequency_hz":150125000}]"#,
+        )
+        .unwrap();
+        let ids: Vec<_> = mgr.snapshot().channels.into_iter().map(|c| c.id).collect();
+        assert_eq!(ids, ["mine"]);
+        drop(mgr);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

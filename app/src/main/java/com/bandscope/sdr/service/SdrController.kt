@@ -148,6 +148,7 @@ class SdrController private constructor(private val appContext: Context) {
     @Volatile
     private var activeAudioTrack: AudioTrack? = null
     private var pollJob: Job? = null
+    private val exportedAutoSessions = HashSet<String>()
     private var seqCounter = 0L
     private var waterfallTick = 0
 
@@ -350,6 +351,15 @@ class SdrController private constructor(private val appContext: Context) {
                 JrDigitalPluginHelper.encodeCustomChannelsJson(effective),
             )
         }
+
+        SdrNativeEngine.nativeSetJrAutoMode(
+            enginePtr,
+            s.jrAutoAcquire,
+            if (s.jrAutoRecord) recordingStagingRoot().apply { mkdirs() }.absolutePath else "",
+            s.jrRecordRawFrames,
+            s.jrRecordDataMessages,
+            s.jrAutoRecordHangSec,
+        )
 
         val csv = s.jrEnabledChannels.joinToString(",")
         SdrNativeEngine.nativeSetJrConfig(
@@ -562,7 +572,7 @@ class SdrController private constructor(private val appContext: Context) {
     fun stopReceiving() {
         pendingUsbStart = false
         closeUsbDriver()
-        if (activeRecordingDirPath != null || _jrSnapshot.value.recording.state == "recording") {
+        if (activeRecordingDirPath != null || _jrSnapshot.value.recording.isManualRecording) {
             stopJrRecording()
         }
         if (activeIqRecordingDirPath != null || _telemetry.value.iqRecording) {
@@ -584,10 +594,12 @@ class SdrController private constructor(private val appContext: Context) {
         updateSettings { cur ->
             val targetIsCustom = preset.enableJrPlugin &&
                 preset.jrPresetId == JrDigitalPluginHelper.CUSTOM_PRESET_ID
-            val preserveCustomMode = !preset.enableJrPlugin &&
-                cur.jrPluginEnabled &&
-                cur.jrPresetId == JrDigitalPluginHelper.CUSTOM_PRESET_ID &&
-                (preset.category == PresetCategory.PRIVATE_RAIL || preset.category == PresetCategory.RAIL_DIGITAL)
+            val preserveCustomMode = JrDigitalPluginHelper.presetUsesBandScan(cur, preset) || (
+                !preset.enableJrPlugin &&
+                    cur.jrPluginEnabled &&
+                    cur.jrPresetId == JrDigitalPluginHelper.CUSTOM_PRESET_ID &&
+                    (preset.category == PresetCategory.PRIVATE_RAIL || preset.category == PresetCategory.RAIL_DIGITAL)
+                )
 
             val nextJrEnabled = preset.enableJrPlugin || preserveCustomMode
             val nextJrPresetId = when {
@@ -796,14 +808,55 @@ class SdrController private constructor(private val appContext: Context) {
         val preset = _jrPresets.value.firstOrNull { it.id == _settings.value.jrPresetId } ?: return
         val current = _settings.value.jrEnabledChannels.ifEmpty { preset.channels.map { it.id } }.toMutableSet()
         if (enabled) current.add(channelId) else current.remove(channelId)
-        updateSettings { it.copy(jrEnabledChannels = current.toList()) }
+        val wasAuto = _settings.value.jrAutoAcquire
+        updateSettings { it.copy(jrEnabledChannels = current.toList(), jrAutoAcquire = false) }
+        if (wasAuto) _statusNotice.value = "波を手動で選んだため自動捕捉をオフにしました"
     }
 
     fun applyJrRoutes(selectedRouteIds: Set<String>) {
         val preset = _jrPresets.value.firstOrNull { it.id == _settings.value.jrPresetId } ?: return
         val ids = JrDigitalPluginHelper.channelIdsForRoutes(preset, selectedRouteIds, includeCommonWave = true)
-        updateSettings { it.copy(jrPluginEnabled = true, jrEnabledChannels = ids) }
+        updateSettings { it.copy(jrPluginEnabled = true, jrEnabledChannels = ids, jrAutoAcquire = false) }
         _statusNotice.value = "${ids.size} 波を選択して適用しました"
+    }
+
+    fun setJrAutoAcquire(enabled: Boolean) {
+        if (enabled) jrPinnedChannel = ""
+        updateSettings {
+            it.copy(
+                jrAutoAcquire = enabled,
+                jrAutoSelectCall = if (enabled) true else it.jrAutoSelectCall,
+            )
+        }
+    }
+
+    fun setJrAutoRecord(enabled: Boolean) {
+        updateSettings { it.copy(jrAutoRecord = enabled) }
+    }
+
+    /** 自動録音が 1 セッション閉じるたびに、設定済みの保存先へ書き出す */
+    private fun exportFinishedAutoRecordings(finished: List<String>) {
+        val fresh = finished.filter { exportedAutoSessions.add(it) }
+        if (fresh.isEmpty()) return
+        val s = _settings.value
+        val treeUri = s.recordingTreeUri.takeIf { it.isNotBlank() }
+            ?.let { runCatching { Uri.parse(it) }.getOrNull() }
+        if (treeUri == null) {
+            _statusNotice.value = "自動録音を保存しました (${File(fresh.last()).name})"
+            return
+        }
+        scope.launch(Dispatchers.IO) {
+            for (path in fresh) {
+                RecordingExporter.exportSessionToTree(appContext, File(path), treeUri)
+                    .onSuccess {
+                        _statusNotice.value = "自動録音を保存しました: ${s.recordingFolderLabel}/${it.sessionName}"
+                    }
+                    .onFailure { e ->
+                        _statusNotice.value =
+                            "自動録音の書き出しに失敗: ${e.message ?: "権限を再設定してください"} (アプリ専用フォルダには保存済み)"
+                    }
+            }
+        }
     }
 
     fun setJrPinnedChannel(channelId: String?) {
@@ -1081,7 +1134,10 @@ class SdrController private constructor(private val appContext: Context) {
                 if (jrCounter == 0) {
                     val jrJson = SdrNativeEngine.nativePollJrSnapshotJson(enginePtr)
                     runCatching { json.decodeFromString<JrSnapshot>(jrJson) }
-                        .onSuccess { _jrSnapshot.value = it }
+                        .onSuccess {
+                            _jrSnapshot.value = it
+                            exportFinishedAutoRecordings(it.autoRecorded)
+                        }
                 }
 
                 delay(33L)

@@ -3,6 +3,9 @@ package com.bandscope.sdr.plugin
 import com.bandscope.sdr.nativebridge.JrChannelConfig
 import com.bandscope.sdr.nativebridge.JrReceivePreset
 import com.bandscope.sdr.nativebridge.JrRoute
+import com.bandscope.sdr.nativebridge.JrSnapshot
+import com.bandscope.sdr.presets.FrequencyPreset
+import com.bandscope.sdr.presets.PresetCategory
 import com.bandscope.sdr.settings.AppSettings
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -15,6 +18,36 @@ object JrDigitalPluginHelper {
     private val json = Json { ignoreUnknownKeys = true }
 
     fun isCustomPreset(presetId: String): Boolean = presetId == CUSTOM_PRESET_ID
+
+    /**
+     * 自動捕捉中に鉄道帯のアナログ用プリセットを選んだときは、帯域スキャンが働く
+     * 任意周波数モードへ切り替える。
+     */
+    fun presetUsesBandScan(settings: AppSettings, preset: FrequencyPreset): Boolean =
+        settings.jrAutoAcquire &&
+            !preset.enableJrPlugin &&
+            (preset.category == PresetCategory.PRIVATE_RAIL || preset.category == PresetCategory.RAIL_DIGITAL)
+
+    /** 自動捕捉の現在状態を 1 行で表す */
+    fun autoAcquireSummary(snapshot: JrSnapshot): String {
+        val count = snapshot.acquiredChannels.size
+        if (!isCustomPreset(snapshot.activePresetId)) {
+            val group = snapshot.acquiredGroup
+            return when {
+                count == 0 -> "受信できる系統を探しています"
+                group != null -> "捕捉中: $group (同期 $count 波)"
+                else -> "捕捉中: 同期 $count 波"
+            }
+        }
+        val scan = snapshot.scan
+        val scanText = when {
+            !scan.active -> "帯域スキャン待機中"
+            scan.probingHz.isNotEmpty() ->
+                "判定中 " + scan.probingHz.joinToString(", ") { "%.5f".format(it / 1_000_000.0) }
+            else -> "帯域スキャン中 (未判定・対象外の電波 ${scan.carriers})"
+        }
+        return if (count > 0) "捕捉中: $count 波 · $scanText" else scanText
+    }
 
     fun normalizeFormat(format: String): String =
         if (format.trim().equals("common", ignoreCase = true)) "common" else "slotted"

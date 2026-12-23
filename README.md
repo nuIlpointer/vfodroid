@@ -19,7 +19,19 @@ Android 向けの RTL-SDR（RTL2832U）スペクトラムアナライザ＆受�
 - **JR 在来線デジタル列車無線モジュール**:
   - JR 東日本（22 波）/ JR 東海（3 波）/ JR 西日本（19 波）プリセット＆路線別区間フィルタ
   - **任意周波数モード**（私鉄デジタル無線など任意の周波数・複数チャネル登録 / VFO 追従）
+  - **自動捕捉モード** — JR プリセットでは全波を監視し、同期できた系統（D5 など）の音声を優先。任意周波数モードでは受信帯域内をスキャンし、同方式で復調できる波だけを自動で追加（私鉄 SR 帯など）
+  - **自動録音** — 音声を復号できた通話だけを、1 通話（無音 2〜30 秒で区切り）= 1 フォルダで保存
   - 複数チャネル同時復調、コンスタレーション＆EVM 表示、運行情報（遅延・種別・行先等）デコード、音声・フレーム JSONL 録音、**IQ 生録音（PCM16 WAV）**
+
+---
+
+### 私鉄など JR 以外の帯域で使う
+
+1. 「自動捕捉」をオンにし、プリセットから私鉄の広帯域監視（142–144 / 146–148 / 149–151 / 151.5–153.5 MHz）を選びます。
+2. JR 在来線と同じ方式（6.25 kHz・π/4-DQPSK・9.6 kbps、同一フレーム・コーデック）の波が見つかると「自動検出」として一覧に加わります。「登録」を押すと次回以降も復調対象に残ります。
+3. デジタル波を捕捉していない間は、従来どおりアナログ（NFM など）の音声が聞こえます。
+
+方式が異なる無線、暗号化・秘話化された通信は復調できません。アナログ音声は自動録音の対象外です。未登録の波は、検出にかかる 1〜2 秒程度、最初の通話の冒頭が欠けます。
 
 ---
 
@@ -74,6 +86,27 @@ rustup target add aarch64-linux-android armv7-linux-androideabi
    cargo test -p jr_conventional_dsp
    cargo test -p receiver-core --no-default-features
    ```
+
+---
+
+## スマホだけでビルドする（Termux）
+
+64bit の Android 端末なら、PC も NDK も使わずに編集・ビルドできます。Termux は F-Droid 版か GitHub 版を使ってください。APK は arm64 専用になります。
+
+```bash
+bash scripts/termux/setup.sh     # 初回のみ。SDK ライセンスへの同意が必要
+bash scripts/termux/build.sh     # APK をビルド（--test でテストも実行）
+bash scripts/termux/install.sh   # root で上書きインストールして起動（--watch でビルドのたびに自動）
+```
+
+`install.sh` は Termux 本体で実行します（proot の中では `su` を使えません）。PC でビルドしたアプリに上書きするには、同じ `debug.keystore` を Termux の `~/.android/` に置いてからビルドします。
+
+Claude Code で直しながら使う場合は、Termux のセッションを 2 つ開きます（画面左端から右へスワイプ → NEW SESSION）。
+
+```bash
+bash scripts/termux/install.sh --watch   # セッション 1: ビルドのたびに自動で再インストール
+bash scripts/termux/claude.sh            # セッション 2: Claude Code を起動（初回は Debian ごと導入）
+```
 
 ---
 

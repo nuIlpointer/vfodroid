@@ -17,3 +17,6 @@ receiver-core = { path = "../third_party/jr-conventional/crates/receiver-core", 
 serde.workspace = true
 serde_json.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+receiver-core = { path = "../third_party/jr-conventional/crates/receiver-core", default-features = false, features = ["synthesis"] }

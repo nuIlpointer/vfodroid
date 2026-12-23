@@ -393,7 +393,7 @@ private fun TabBody(
                 onApplyJrRoutes = { routeIds -> controller.applyJrRoutes(routeIds) },
                 onToggleSimpleList = { simple -> controller.updateSettings { it.copy(jrSimpleList = simple) } },
                 onToggleJrRecording = {
-                    if (jrSnapshot.recording.state == "recording") {
+                    if (jrSnapshot.recording.isManualRecording) {
                         controller.stopJrRecording()
                     } else {
                         controller.startJrRecording()
@@ -414,6 +414,8 @@ private fun TabBody(
                 onAddCurrentVfoChannel = { controller.addCurrentVfoAsCustomChannel() },
                 onToggleCustomChannel = { id, en -> controller.toggleJrCustomChannel(id, en) },
                 onDeleteCustomChannel = { id -> controller.deleteJrCustomChannel(id) },
+                onToggleAutoAcquire = { controller.setJrAutoAcquire(it) },
+                onToggleAutoRecord = { controller.setJrAutoRecord(it) },
             )
 
             WorkspaceTab.PRESETS -> PresetsTab(
