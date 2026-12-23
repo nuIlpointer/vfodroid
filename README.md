@@ -1,8 +1,8 @@
 # VfoDroid
 
-Android 向けの RTL-SDR（RTL2832U）スペクトラムアナライザ＆受信アプリです。USB OTG 接続・`rtl_tcp` ネットワーク接続・録音 IQ WAV 再生に加え、JR 在来線デジタル列車無線（π/4-DQPSK + Modified RL-CELP）および任意周波数の受信・復調プラグインを内蔵しています。
+Android / Windows 向けの RTL-SDR（RTL2832U）スペクトラムアナライザ＆受信アプリです。USB 接続・`rtl_tcp` ネットワーク接続・録音 IQ WAV 再生に加え、JR 在来線デジタル列車無線（π/4-DQPSK + Modified RL-CELP）および任意周波数の受信・復調プラグインを内蔵しています。
 
-*(An Android RTL-SDR spectrum analyzer and multi-mode receiver with native Rust DSP engine, supporting USB OTG RTL2832U dongles, rtl_tcp, IQ WAV playback/recording, and JR conventional-line digital train radio monitoring.)*
+*(An Android / Windows RTL-SDR spectrum analyzer and multi-mode receiver with native Rust DSP engine, supporting USB OTG RTL2832U dongles, rtl_tcp, IQ WAV playback/recording, and JR conventional-line digital train radio monitoring.)*
 
 ---
 
@@ -35,7 +35,47 @@ Android 向けの RTL-SDR（RTL2832U）スペクトラムアナライザ＆受�
 
 ---
 
-## ビルド要件
+## Windows 版
+
+Windows 10 / 11（64bit）で動きます。画面・コントローラ・チューナー制御・Rust DSP エンジンは Android 版と同じソースを使っているため、上記の機能はすべて利用できます。
+
+### 初回だけ必要なドライバー設定
+
+USB 接続の RTL-SDR を使うには WinUSB ドライバーが必要です（RTL-TCP・IQ ファイル・シミュレータだけなら不要）。
+
+1. [Zadig](https://zadig.akeo.ie/) を起動し、`Options` → `List All Devices` をオンにします。
+2. `Bulk-In, Interface (Interface 0)` を選び、`WinUSB` をインストールします。
+3. 設定タブの表示が「WinUSB 適用済」になれば完了です。SDR# など他の SDR アプリと同時には使えません。
+
+### ビルド
+
+JDK 17、Rust（`x86_64-pc-windows-msvc`）、Visual Studio Build Tools（C++）が必要です。Android SDK / NDK は不要です。
+
+```powershell
+.\scripts\build-windows.ps1          # desktop\build\compose\binaries\main\app\VfoDroid\VfoDroid.exe
+.\scripts\build-windows.ps1 -Msi     # MSI インストーラーも作る
+.\scripts\build-windows.ps1 -Test    # Rust / Kotlin のテストも実行する
+```
+
+`VfoDroid` フォルダごとコピーすれば、Java を入れていない PC でも動きます。
+
+### Android 版との操作の違い
+
+| Android | Windows |
+| --- | --- |
+| ピンチズーム | マウスホイール（カーソル位置が中心）。`Shift` + ホイールで表示範囲を移動 |
+| VFO ドラッグ・タップ同調・ダブルタップ | ドラッグ・クリック・ダブルクリック |
+| バックグラウンド受信（通知） | 受信中にウィンドウを閉じるとタスクトレイで受信を継続。停止・終了はトレイアイコンの右クリックから |
+| 画面向きの固定 | 縦 1 ペイン / 横 2 ペインのレイアウト固定（自動ではウィンドウの縦横比で切替） |
+| 画面消灯の抑止 | 画面消灯の抑止に加え、受信中はスリープも抑止 |
+| USB アクセスの許可 | WinUSB ドライバーの有無 |
+| ドングルを挿すとアプリが起動 | 非対応。起動中に挿せば自動で認識 |
+
+設定と録音は `%LOCALAPPDATA%\VfoDroid` に保存されます。録音の保存先は設定タブで変更できます。
+
+---
+
+## ビルド要件（Android 版）
 
 - **JDK 17**
 - **Android SDK**（`compileSdk = 35`, `minSdk = 27`, `targetSdk = 27`）
@@ -48,7 +88,7 @@ rustup target add aarch64-linux-android armv7-linux-androideabi
 
 ---
 
-## ビルド手順
+## ビルド手順（Android 版）
 
 1. **環境変数の確認**
    `ANDROID_HOME`（または `ANDROID_SDK_ROOT`）および必要に応じて `ANDROID_NDK_HOME` を設定します。

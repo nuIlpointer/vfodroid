@@ -15,4 +15,9 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "VfoDroid"
-include(":app")
+
+// Windows 版だけをビルドするときは -PdesktopOnly=true (Android SDK が不要になる)
+if (providers.gradleProperty("desktopOnly").orNull != "true") {
+    include(":app")
+}
+include(":desktop")

@@ -3,7 +3,6 @@ package com.bandscope.sdr.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,7 +18,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
@@ -57,6 +55,7 @@ import com.bandscope.sdr.plugin.JrDigitalPluginHelper
 import com.bandscope.sdr.plugin.NoticeCardModel
 import com.bandscope.sdr.plugin.ServiceInfoCardModel
 import com.bandscope.sdr.settings.AppSettings
+import com.bandscope.sdr.ui.chipRowScroll
 import com.bandscope.sdr.ui.components.ConstellationView
 import com.bandscope.sdr.ui.icons.BandscopeIcons
 import com.bandscope.sdr.ui.theme.BandscopeRadius
@@ -301,7 +300,7 @@ fun MonitorJrTab(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
+                            .chipRowScroll(),
                         horizontalArrangement = Arrangement.spacedBy(BandscopeSpace.s8),
                     ) {
                         jrPresets.forEach { preset ->
@@ -1057,7 +1056,7 @@ private fun JsonPreviewBox(jsonText: String) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
+                .chipRowScroll(),
         ) {
             Text(
                 text = jsonText,

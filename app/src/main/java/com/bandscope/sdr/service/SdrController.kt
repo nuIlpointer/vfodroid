@@ -1,16 +1,13 @@
 package com.bandscope.sdr.service
 
-import android.content.Context
-import android.hardware.usb.UsbDevice
-import android.media.AudioAttributes
-import android.media.AudioFormat
-import android.media.AudioTrack
-import android.net.Uri
-import android.os.Process
 import com.bandscope.sdr.nativebridge.JrReceivePreset
 import com.bandscope.sdr.nativebridge.JrSnapshot
 import com.bandscope.sdr.nativebridge.SdrNativeEngine
 import com.bandscope.sdr.nativebridge.StreamTelemetry
+import com.bandscope.sdr.platform.AudioOutput
+import com.bandscope.sdr.platform.SdrPlatform
+import com.bandscope.sdr.platform.UsbDeviceInfo
+import com.bandscope.sdr.platform.UsbHostListener
 import com.bandscope.sdr.plugin.JrDigitalPluginHelper
 import com.bandscope.sdr.presets.FrequencyPreset
 import com.bandscope.sdr.presets.PresetCategory
@@ -22,17 +19,19 @@ import com.bandscope.sdr.settings.SettingsRepository
 import com.bandscope.sdr.settings.SourceKind
 import com.bandscope.sdr.usb.Rtl2832uHardware
 import com.bandscope.sdr.usb.RtlSdrUsbDriver
-import com.bandscope.sdr.usb.UsbPermissionManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
@@ -48,7 +47,7 @@ data class UsbDeviceSummary(
     val vendorId: Int,
     val productId: Int,
     val hasPermission: Boolean,
-    val device: UsbDevice,
+    val device: UsbDeviceInfo,
     val isKnownRtl: Boolean = true,
     val hasBulkIn: Boolean = true,
 )
@@ -68,23 +67,12 @@ data class SpectrumFrame(
     }
 }
 
-class SdrController private constructor(private val appContext: Context) {
-    companion object {
-        @Volatile
-        private var instance: SdrController? = null
-
-        fun getInstance(context: Context): SdrController {
-            return instance ?: synchronized(this) {
-                instance ?: SdrController(context.applicationContext).also { instance = it }
-            }
-        }
-    }
-
+class SdrController(private val platform: SdrPlatform) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val json = Json { ignoreUnknownKeys = true }
 
-    private val settingsRepo = SettingsRepository(File(appContext.filesDir, "settings.json"))
-    private val presetRepo = PresetRepository(File(appContext.filesDir, "custom_presets.json"))
+    private val settingsRepo = SettingsRepository(File(platform.settingsDir, "settings.json"))
+    private val presetRepo = PresetRepository(File(platform.settingsDir, "custom_presets.json"))
 
     private val enginePtr: Long = SdrNativeEngine.nativeCreate()
 
@@ -133,7 +121,7 @@ class SdrController private constructor(private val appContext: Context) {
 
     private var usbDriver: RtlSdrUsbDriver? = null
     private var pendingUsbStart = false
-    private var lastAttachedDevice: UsbDevice? = null
+    private var lastAttachedDevice: UsbDeviceInfo? = null
     private val usbOpening = AtomicBoolean(false)
 
     @Volatile
@@ -146,26 +134,30 @@ class SdrController private constructor(private val appContext: Context) {
     private val audioRunning = AtomicBoolean(false)
     private var audioThread: Thread? = null
     @Volatile
-    private var activeAudioTrack: AudioTrack? = null
+    private var activeAudioOutput: AudioOutput? = null
     private var pollJob: Job? = null
     private val exportedAutoSessions = HashSet<String>()
     private var seqCounter = 0L
     private var waterfallTick = 0
 
-    private val usbManager = UsbPermissionManager(
-        context = appContext,
-        onDeviceAttached = { dev -> onUsbDeviceAttached(dev) },
-        onDeviceDetached = { dev -> onUsbDeviceDetached(dev) },
-        onPermissionGranted = { dev ->
-            onUsbDeviceAttached(dev)
-            if (pendingUsbStart) {
-                pendingUsbStart = false
-                startUsbWithDevice(dev)
+    private val usbManager = platform.createUsbHost(
+        object : UsbHostListener {
+            override fun onDeviceAttached(device: UsbDeviceInfo?) = onUsbDeviceAttached(device)
+
+            override fun onDeviceDetached(device: UsbDeviceInfo?) = onUsbDeviceDetached(device)
+
+            override fun onPermissionGranted(device: UsbDeviceInfo) {
+                onUsbDeviceAttached(device)
+                if (pendingUsbStart) {
+                    pendingUsbStart = false
+                    startUsbWithDevice(device)
+                }
             }
-        },
-        onPermissionDenied = {
-            pendingUsbStart = false
-            _statusNotice.value = "USB デバイスのアクセス権限が拒否されました"
+
+            override fun onPermissionDenied(device: UsbDeviceInfo) {
+                pendingUsbStart = false
+                _statusNotice.value = platform.usbAccessDeniedMessage
+            }
         },
     )
 
@@ -182,18 +174,22 @@ class SdrController private constructor(private val appContext: Context) {
         waterfallHistory.toList()
     }
 
+    fun showNotice(message: String) {
+        _statusNotice.value = message
+    }
+
     fun clearNotice() {
         _statusNotice.value = null
     }
 
-    fun onUsbDeviceAttached(device: UsbDevice?) {
+    fun onUsbDeviceAttached(device: UsbDeviceInfo?) {
         if (device != null) {
             lastAttachedDevice = device
         }
         refreshUsbDevices(autoSelectUsb = true)
     }
 
-    fun onUsbDeviceDetached(device: UsbDevice?) {
+    fun onUsbDeviceDetached(device: UsbDeviceInfo?) {
         val detachedName = device?.deviceName
         if (detachedName == null || lastAttachedDevice?.deviceName == detachedName) {
             lastAttachedDevice = null
@@ -209,7 +205,7 @@ class SdrController private constructor(private val appContext: Context) {
     }
 
     fun refreshUsbDevices(autoSelectUsb: Boolean = false) {
-        val merged = LinkedHashMap<String, UsbDevice>()
+        val merged = LinkedHashMap<String, UsbDeviceInfo>()
         for (dev in usbManager.listAllDevices()) {
             merged[dev.deviceName] = dev
         }
@@ -219,11 +215,11 @@ class SdrController private constructor(private val appContext: Context) {
             }
         }
         val allSummaries = merged.values.map { dev ->
-            val product = runCatching { dev.productName }.getOrNull()?.takeIf { it.isNotBlank() }
+            val product = dev.productName?.takeIf { it.isNotBlank() }
             val idTag = "%04x:%04x".format(dev.vendorId, dev.productId)
             val known = Rtl2832uHardware.isSupportedDevice(dev) ||
                 dev.deviceName == lastAttachedDevice?.deviceName
-            val bulkIn = Rtl2832uHardware.hasBulkInEndpoint(dev)
+            val bulkIn = dev.hasBulkInEndpoint
             val label = product ?: if (known) "RTL2832U ($idTag)" else "USB ($idTag)"
             UsbDeviceSummary(
                 deviceName = dev.deviceName,
@@ -422,7 +418,7 @@ class SdrController private constructor(private val appContext: Context) {
     fun toggleReceiving() {
         if (_telemetry.value.running) {
             stopReceiving()
-            SdrForegroundService.stop(appContext)
+            platform.stopSession()
         } else {
             startReceiving()
         }
@@ -441,7 +437,7 @@ class SdrController private constructor(private val appContext: Context) {
                 )
                 _activeTunerName.value = "内蔵シミュレータ"
                 startAudioThread()
-                SdrForegroundService.start(appContext, "シミュレータ受信中 (${formatMhz(s.centerHz)} MHz)")
+                platform.startSession("シミュレータ受信中 (${formatMhz(s.centerHz)} MHz)")
             }
 
             SourceKind.RTL_TCP -> {
@@ -464,7 +460,7 @@ class SdrController private constructor(private val appContext: Context) {
                 }
                 _activeTunerName.value = "RTL-TCP (${s.rtlTcpHost}:${s.rtlTcpPort})"
                 startAudioThread()
-                SdrForegroundService.start(appContext, "RTL-TCP 受信中 (${s.rtlTcpHost}:${s.rtlTcpPort})")
+                platform.startSession("RTL-TCP 受信中 (${s.rtlTcpHost}:${s.rtlTcpPort})")
             }
 
             SourceKind.IQ_FILE -> {
@@ -486,7 +482,7 @@ class SdrController private constructor(private val appContext: Context) {
                 }
                 _activeTunerName.value = File(s.iqFilePath).name
                 startAudioThread()
-                SdrForegroundService.start(appContext, "IQ ファイル再生中")
+                platform.startSession("IQ ファイル再生中")
             }
 
             SourceKind.USB_OTG -> {
@@ -498,7 +494,7 @@ class SdrController private constructor(private val appContext: Context) {
                 if (target == null) {
                     val all = _allUsbDevices.value
                     _statusNotice.value = if (all.isEmpty()) {
-                        "RTL2832U USB デバイスが見つかりません (Android 認識 USB: 0件)。OTG ポート・給電を確認してください"
+                        platform.noUsbDeviceMessage
                     } else {
                         val ids = all.joinToString(", ") { "%04x:%04x".format(it.vendorId, it.productId) }
                         "対応 RTL2832U が見つかりません (接続中 USB: $ids)。設定タブから手動選択できます"
@@ -515,17 +511,17 @@ class SdrController private constructor(private val appContext: Context) {
         }
     }
 
-    private fun startUsbWithDevice(device: UsbDevice) {
+    private fun startUsbWithDevice(device: UsbDeviceInfo) {
         if (!usbOpening.compareAndSet(false, true)) return
         scope.launch(Dispatchers.IO) {
             try {
                 val s = _settings.value
-                val conn = usbManager.openConnection(device) ?: run {
+                val conn = runCatching { usbManager.openConnection(device) }.getOrElse { e ->
                     if (lastAttachedDevice?.deviceName == device.deviceName) {
                         lastAttachedDevice = null
                         refreshUsbDevices()
                     }
-                    _statusNotice.value = "USB デバイスを開けませんでした (${"%04x:%04x".format(device.vendorId, device.productId)})"
+                    _statusNotice.value = e.message ?: "USB デバイスを開けませんでした"
                     return@launch
                 }
                 closeUsbDriver()
@@ -555,14 +551,14 @@ class SdrController private constructor(private val appContext: Context) {
                         _statusNotice.value = msg
                         SdrNativeEngine.nativeNotifyDiscontinuity(enginePtr)
                         stopReceiving()
-                        SdrForegroundService.stop(appContext)
+                        platform.stopSession()
                     },
                     onDiscontinuity = {
                         SdrNativeEngine.nativeNotifyDiscontinuity(enginePtr)
                     },
                 )
                 startAudioThread()
-                SdrForegroundService.start(appContext, "USB (${drv.tunerName}) 受信中")
+                platform.startSession("USB (${drv.tunerName}) 受信中")
             } finally {
                 usbOpening.set(false)
             }
@@ -839,15 +835,14 @@ class SdrController private constructor(private val appContext: Context) {
         val fresh = finished.filter { exportedAutoSessions.add(it) }
         if (fresh.isEmpty()) return
         val s = _settings.value
-        val treeUri = s.recordingTreeUri.takeIf { it.isNotBlank() }
-            ?.let { runCatching { Uri.parse(it) }.getOrNull() }
-        if (treeUri == null) {
+        val location = s.recordingTreeUri
+        if (!platform.recordingStore.isValidLocation(location)) {
             _statusNotice.value = "自動録音を保存しました (${File(fresh.last()).name})"
             return
         }
         scope.launch(Dispatchers.IO) {
             for (path in fresh) {
-                RecordingExporter.exportSessionToTree(appContext, File(path), treeUri)
+                platform.recordingStore.exportSession(File(path), location)
                     .onSuccess {
                         _statusNotice.value = "自動録音を保存しました: ${s.recordingFolderLabel}/${it.sessionName}"
                     }
@@ -900,23 +895,23 @@ class SdrController private constructor(private val appContext: Context) {
     }
 
     private fun recordingStagingRoot(): File =
-        File(appContext.getExternalFilesDir(null) ?: appContext.filesDir, "recordings/jrd")
+        File(platform.recordingsDir, "jrd")
 
     private fun iqRecordingStagingRoot(): File =
-        File(appContext.getExternalFilesDir(null) ?: appContext.filesDir, "recordings/iq")
+        File(platform.recordingsDir, "iq")
 
-    fun setRecordingFolderUri(uri: Uri) {
-        val label = RecordingExporter.formatTreeUriLabel(uri)
+    /** [location] は OS ごとの保存先表現 (Android: ツリー URI / Windows: フォルダのパス) */
+    fun setRecordingFolder(location: String, label: String) {
         updateSettings {
             it.copy(
-                recordingTreeUri = uri.toString(),
+                recordingTreeUri = location,
                 recordingFolderLabel = label,
             )
         }
         _statusNotice.value = "録音の保存先を設定しました: $label"
     }
 
-    fun clearRecordingFolderUri() {
+    fun clearRecordingFolder() {
         updateSettings {
             it.copy(
                 recordingTreeUri = "",
@@ -932,16 +927,17 @@ class SdrController private constructor(private val appContext: Context) {
             _statusNotice.value = "先に録音の保存先フォルダを選択してください"
             return
         }
-        val treeUri = runCatching { Uri.parse(s.recordingTreeUri) }.getOrNull() ?: run {
+        val location = s.recordingTreeUri
+        if (!platform.recordingStore.isValidLocation(location)) {
             _statusNotice.value = "保存先 URI が無効です"
             return
         }
         _statusNotice.value = "既存録音を ${s.recordingFolderLabel} へ書き出し中..."
         scope.launch(Dispatchers.IO) {
             runCatching {
-                val jrd = RecordingExporter.exportAllSessionsToTree(appContext, recordingStagingRoot(), treeUri)
+                val jrd = RecordingExporter.exportAllSessions(platform.recordingStore, recordingStagingRoot(), location)
                     .getOrThrow()
-                val iq = RecordingExporter.exportAllSessionsToTree(appContext, iqRecordingStagingRoot(), treeUri)
+                val iq = RecordingExporter.exportAllSessions(platform.recordingStore, iqRecordingStagingRoot(), location)
                     .getOrThrow()
                 val totalExported = jrd.exportedSessions + iq.exportedSessions
                 val totalSkipped = jrd.skippedSessions + iq.skippedSessions
@@ -997,11 +993,11 @@ class SdrController private constructor(private val appContext: Context) {
 
         if (s.recordingTreeUri.isNotBlank() && !sessionPath.isNullOrBlank()) {
             val sessionDir = File(sessionPath)
-            val treeUri = runCatching { Uri.parse(s.recordingTreeUri) }.getOrNull()
-            if (treeUri != null && sessionDir.isDirectory) {
+            val location = s.recordingTreeUri
+            if (platform.recordingStore.isValidLocation(location) && sessionDir.isDirectory) {
                 _statusNotice.value = "録音を ${s.recordingFolderLabel} へ書き出し中..."
                 scope.launch(Dispatchers.IO) {
-                    RecordingExporter.exportSessionToTree(appContext, sessionDir, treeUri)
+                    platform.recordingStore.exportSession(sessionDir, location)
                         .onSuccess { summary ->
                             _statusNotice.value =
                                 "保存完了: ${s.recordingFolderLabel}/${summary.sessionName} (WAV ${summary.wavCount} 件)"
@@ -1013,7 +1009,7 @@ class SdrController private constructor(private val appContext: Context) {
                 return
             }
         }
-        _statusNotice.value = "録音を停止しました (Android/data/${appContext.packageName}/files/recordings/jrd)"
+        _statusNotice.value = "録音を停止しました (${platform.recordingsDirLabel}/jrd)"
     }
 
     fun startIqRecording() {
@@ -1060,11 +1056,11 @@ class SdrController private constructor(private val appContext: Context) {
 
         if (s.recordingTreeUri.isNotBlank() && !sessionPath.isNullOrBlank()) {
             val sessionDir = File(sessionPath)
-            val treeUri = runCatching { Uri.parse(s.recordingTreeUri) }.getOrNull()
-            if (treeUri != null && sessionDir.isDirectory) {
+            val location = s.recordingTreeUri
+            if (platform.recordingStore.isValidLocation(location) && sessionDir.isDirectory) {
                 _statusNotice.value = "IQ 生録音を ${s.recordingFolderLabel} へ書き出し中..."
                 scope.launch(Dispatchers.IO) {
-                    RecordingExporter.exportSessionToTree(appContext, sessionDir, treeUri)
+                    platform.recordingStore.exportSession(sessionDir, location)
                         .onSuccess { summary ->
                             val mb = recBytes / 1_048_576.0
                             _statusNotice.value =
@@ -1079,7 +1075,7 @@ class SdrController private constructor(private val appContext: Context) {
         }
         val mb = recBytes / 1_048_576.0
         _statusNotice.value =
-            "IQ 録音を停止しました (${"%.1f".format(recSeconds)}s / ${"%.1f".format(mb)} MB · Android/data/${appContext.packageName}/files/recordings/iq)"
+            "IQ 録音を停止しました (${"%.1f".format(recSeconds)}s / ${"%.1f".format(mb)} MB · ${platform.recordingsDirLabel}/iq)"
     }
 
     private fun startPollLoop() {
@@ -1145,68 +1141,20 @@ class SdrController private constructor(private val appContext: Context) {
         }
     }
 
-    private fun buildAudioTrack(sampleRate: Int, minBuf: Int): AudioTrack? {
-        val candidates = listOf(maxOf(minBuf * 3, 16_384), minBuf * 2, minBuf).distinct()
-        for (bufBytes in candidates) {
-            val candidate = runCatching {
-                AudioTrack.Builder()
-                    .setAudioAttributes(
-                        AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_MEDIA)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                            .build(),
-                    )
-                    .setAudioFormat(
-                        AudioFormat.Builder()
-                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                            .setSampleRate(sampleRate)
-                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                            .build(),
-                    )
-                    .setTransferMode(AudioTrack.MODE_STREAM)
-                    .setBufferSizeInBytes(bufBytes)
-                    .build()
-            }.getOrNull()
-            if (candidate != null) {
-                if (candidate.state == AudioTrack.STATE_INITIALIZED) {
-                    return candidate
-                }
-                runCatching { candidate.release() }
-            }
-        }
-        return null
-    }
-
-    private fun releaseAudioTrack(track: AudioTrack?) {
-        if (track == null) return
-        runCatching {
-            track.pause()
-            track.flush()
-        }
-        runCatching { track.stop() }
-        runCatching { track.release() }
-    }
-
     private fun startAudioThread() {
         if (audioRunning.getAndSet(true)) return
         val th = Thread({
-            var track: AudioTrack? = null
+            var output: AudioOutput? = null
             try {
-                runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO) }
+                platform.raiseAudioThreadPriority()
                 val sampleRate = 48_000
-                val minBuf = AudioTrack.getMinBufferSize(
-                    sampleRate,
-                    AudioFormat.CHANNEL_OUT_MONO,
-                    AudioFormat.ENCODING_PCM_16BIT,
-                ).coerceAtLeast(4096)
-
-                track = buildAudioTrack(sampleRate, minBuf)
-                if (track == null) {
+                output = platform.openAudioOutput(sampleRate)
+                if (output == null) {
                     _statusNotice.value = "オーディオ出力の初期化に失敗しました"
                     return@Thread
                 }
-                activeAudioTrack = track
-                track.play()
+                activeAudioOutput = output
+                output.start()
 
                 val playout = AudioPlayoutBuffer()
                 val readBuf = ShortArray(2048)
@@ -1223,19 +1171,19 @@ class SdrController private constructor(private val appContext: Context) {
 
                     playout.fillFrame(outBuf)
 
-                    val active = track ?: break
-                    val written = active.write(outBuf, 0, outBuf.size, AudioTrack.WRITE_BLOCKING)
+                    val active = output ?: break
+                    val written = active.write(outBuf, outBuf.size)
                     if (written < 0) {
                         if (!audioRunning.get()) break
-                        activeAudioTrack = null
-                        releaseAudioTrack(active)
-                        track = buildAudioTrack(sampleRate, minBuf)
-                        if (track == null) {
+                        activeAudioOutput = null
+                        active.release()
+                        output = platform.openAudioOutput(sampleRate)
+                        if (output == null) {
                             _statusNotice.value = "オーディオ出力が中断されました (code=$written)"
                             break
                         }
-                        activeAudioTrack = track
-                        track.play()
+                        activeAudioOutput = output
+                        output.start()
                     }
                 }
             } catch (t: Throwable) {
@@ -1243,8 +1191,8 @@ class SdrController private constructor(private val appContext: Context) {
                     _statusNotice.value = "オーディオ再生エラー: ${t.message ?: t.javaClass.simpleName}"
                 }
             } finally {
-                activeAudioTrack = null
-                releaseAudioTrack(track)
+                activeAudioOutput = null
+                output?.release()
                 if (audioThread === Thread.currentThread()) {
                     audioRunning.set(false)
                 }
@@ -1256,10 +1204,7 @@ class SdrController private constructor(private val appContext: Context) {
 
     private fun stopAudioThread() {
         audioRunning.set(false)
-        runCatching {
-            activeAudioTrack?.pause()
-            activeAudioTrack?.flush()
-        }
+        activeAudioOutput?.pauseAndFlush()
         audioThread?.let { th ->
             try {
                 th.join(500)
@@ -1269,10 +1214,18 @@ class SdrController private constructor(private val appContext: Context) {
         audioThread = null
     }
 
+    /** プロセス終了前に呼ぶ。録音を閉じ、保存先への書き出しが終わるまで待つ */
     fun release() {
         stopReceiving()
-        pollJob?.cancel()
+        platform.stopSession()
         usbManager.unregister()
+        runBlocking {
+            pollJob?.cancelAndJoin()
+            val last = SdrNativeEngine.nativePollJrSnapshotJson(enginePtr)
+            runCatching { json.decodeFromString<JrSnapshot>(last) }
+                .onSuccess { exportFinishedAutoRecordings(it.autoRecorded) }
+            scope.coroutineContext.job.children.forEach { it.join() }
+        }
         SdrNativeEngine.nativeDestroy(enginePtr)
     }
 

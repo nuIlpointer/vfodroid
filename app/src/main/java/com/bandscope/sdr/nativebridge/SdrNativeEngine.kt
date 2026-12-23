@@ -191,7 +191,7 @@ data class JrReceivePreset(
 
 object SdrNativeEngine {
     init {
-        System.loadLibrary("bandscope_engine")
+        loadBandscopeEngine()
     }
 
     external fun nativeCreate(): Long

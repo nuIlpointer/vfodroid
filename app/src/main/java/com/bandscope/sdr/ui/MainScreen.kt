@@ -1,12 +1,10 @@
 package com.bandscope.sdr.ui
 
-import android.content.res.Configuration
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -21,7 +19,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -34,7 +31,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.dp
 import com.bandscope.sdr.service.SdrController
 import com.bandscope.sdr.settings.DemodMode
@@ -64,6 +60,10 @@ fun MainScreen(
     onPickIqFile: () -> Unit,
     onPickExternalJrPresets: () -> Unit,
     onPickRecordingFolder: () -> Unit,
+    /** 横 2 ペインにするか。null ならウィンドウの縦横比で決める */
+    forceLandscape: Boolean? = null,
+    /** 録音フォルダをファイルマネージャーで開く。null なら項目を出さない */
+    onOpenRecordingFolder: (() -> Unit)? = null,
 ) {
     val palette = LocalBandscopeColors.current
     val settings by controller.settings.collectAsState()
@@ -80,7 +80,6 @@ fun MainScreen(
     val notice by controller.statusNotice.collectAsState()
 
     var activeTab by rememberSaveable { mutableStateOf(WorkspaceTab.MONITOR) }
-    val config = LocalConfiguration.current
 
     BoxWithConstraints(
         modifier = Modifier
@@ -88,8 +87,7 @@ fun MainScreen(
             .background(palette.bg)
             .systemBarsPadding(),
     ) {
-        val isLandscape = config.orientation == Configuration.ORIENTATION_LANDSCAPE ||
-            maxWidth > maxHeight * 1.15f
+        val isLandscape = forceLandscape ?: (maxWidth > maxHeight * 1.15f)
 
         val bannerMsg = telemetry.error ?: jrSnapshot.error ?: notice
 
@@ -136,6 +134,8 @@ fun MainScreen(
                         viewZoom = viewZoom,
                         jrSnapshot = jrSnapshot,
                         waterfallHistoryProvider = { controller.getWaterfallSnapshot() },
+                        liveVfoHz = { controller.settings.value.vfoHz },
+                        liveZoom = { controller.viewZoom.value },
                         onTuneVfoHz = { controller.tuneVfo(it) },
                         onSetZoom = { s, e -> controller.setZoomSpan(s, e) },
                         onResetZoom = { controller.resetZoom() },
@@ -197,6 +197,7 @@ fun MainScreen(
                         onPickIqFile = onPickIqFile,
                         onPickExternalJrPresets = onPickExternalJrPresets,
                         onPickRecordingFolder = onPickRecordingFolder,
+                        onOpenRecordingFolder = onOpenRecordingFolder,
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f),
@@ -240,6 +241,8 @@ fun MainScreen(
                     viewZoom = viewZoom,
                     jrSnapshot = jrSnapshot,
                     waterfallHistoryProvider = { controller.getWaterfallSnapshot() },
+                    liveVfoHz = { controller.settings.value.vfoHz },
+                    liveZoom = { controller.viewZoom.value },
                     onTuneVfoHz = { controller.tuneVfo(it) },
                     onSetZoom = { s, e -> controller.setZoomSpan(s, e) },
                     onResetZoom = { controller.resetZoom() },
@@ -286,6 +289,7 @@ fun MainScreen(
                     onPickIqFile = onPickIqFile,
                     onPickExternalJrPresets = onPickExternalJrPresets,
                     onPickRecordingFolder = onPickRecordingFolder,
+                    onOpenRecordingFolder = onOpenRecordingFolder,
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f),
@@ -375,6 +379,7 @@ private fun TabBody(
     onPickIqFile: () -> Unit,
     onPickExternalJrPresets: () -> Unit,
     onPickRecordingFolder: () -> Unit,
+    onOpenRecordingFolder: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     Box(modifier = modifier) {
@@ -441,7 +446,8 @@ private fun TabBody(
                 onResetBuiltinJrPresets = { controller.resetBuiltinJrPresets() },
                 onClearPeakHold = { controller.resetPeakHold() },
                 onPickRecordingFolder = onPickRecordingFolder,
-                onClearRecordingFolder = { controller.clearRecordingFolderUri() },
+                onClearRecordingFolder = { controller.clearRecordingFolder() },
+                onOpenRecordingFolder = onOpenRecordingFolder,
                 onExportExistingRecordings = { controller.exportExistingRecordingsToFolder() },
             )
         }
@@ -470,7 +476,7 @@ private fun QuickRfStrip(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .horizontalScroll(rememberScrollState()),
+            .chipRowScroll(),
         horizontalArrangement = Arrangement.spacedBy(BandscopeSpace.s8),
     ) {
         QuickKeycap(

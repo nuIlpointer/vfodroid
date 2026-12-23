@@ -18,5 +18,10 @@ serde.workspace = true
 serde_json.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 
+[target.'cfg(windows)'.dependencies]
+nusb = "0.1.14"
+futures-core = "0.3"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Power", "Win32_System_Registry"] }
+
 [dev-dependencies]
 receiver-core = { path = "../third_party/jr-conventional/crates/receiver-core", default-features = false, features = ["synthesis"] }

@@ -4,7 +4,6 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,7 +16,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedTextField
@@ -36,10 +34,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
-import com.bandscope.sdr.BuildConfig
-import com.bandscope.sdr.R
 import com.bandscope.sdr.service.UsbDeviceSummary
 import com.bandscope.sdr.settings.AppSettings
 import com.bandscope.sdr.settings.OrientationMode
@@ -47,6 +42,8 @@ import com.bandscope.sdr.settings.SourceKind
 import com.bandscope.sdr.settings.ThemeMode
 import com.bandscope.sdr.settings.WaterfallColormap
 import com.bandscope.sdr.settings.WindowKind
+import com.bandscope.sdr.ui.chipRowScroll
+import com.bandscope.sdr.ui.PlatformUi
 import com.bandscope.sdr.ui.theme.BandscopeRadius
 import com.bandscope.sdr.ui.theme.BandscopeSpace
 import com.bandscope.sdr.ui.theme.BandscopeType
@@ -69,6 +66,7 @@ fun SettingsTab(
     onPickRecordingFolder: () -> Unit,
     onClearRecordingFolder: () -> Unit,
     onExportExistingRecordings: () -> Unit,
+    onOpenRecordingFolder: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalBandscopeColors.current
@@ -85,11 +83,11 @@ fun SettingsTab(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
+                        .chipRowScroll(),
                     horizontalArrangement = Arrangement.spacedBy(BandscopeSpace.s8),
                 ) {
                     SourceKind.entries.forEach { src ->
-                        OptionChip(src.label, settings.sourceKind == src) {
+                        OptionChip(PlatformUi.sourceLabel(src), settings.sourceKind == src) {
                             onUpdateSettings { it.copy(sourceKind = src) }
                         }
                     }
@@ -107,16 +105,19 @@ fun SettingsTab(
                         ) {
                             Text(
                                 text = if (activeDev != null) {
-                                    val permText = if (activeDev.hasPermission) "許可済" else "未許可"
+                                    val permText = if (activeDev.hasPermission) PlatformUi.USB_READY else PlatformUi.USB_NOT_READY
                                     "検出: ${activeDev.label} (${"%04x:%04x".format(activeDev.vendorId, activeDev.productId)}, $permText)"
                                 } else {
-                                    "RTL2832U USB デバイス未検出 (Android 認識 USB: ${allUsbDevices.size}件)"
+                                    PlatformUi.usbNotFound(allUsbDevices.size)
                                 },
                                 style = BandscopeType.secondary,
                                 color = palette.textSecondary,
                                 modifier = Modifier.weight(1f),
                             )
                             OptionChip("再検索", false) { onRefreshUsb() }
+                        }
+                        PlatformUi.usbSetupHint?.takeIf { activeDev?.hasPermission != true }?.let { hint ->
+                            Text(text = hint, style = BandscopeType.meta, color = palette.warning)
                         }
                         if (allUsbDevices.isNotEmpty()) {
                             Text(
@@ -127,7 +128,7 @@ fun SettingsTab(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
+                                    .chipRowScroll(),
                                 horizontalArrangement = Arrangement.spacedBy(BandscopeSpace.s8),
                             ) {
                                 allUsbDevices.forEach { dev ->
@@ -176,7 +177,7 @@ fun SettingsTab(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = settings.iqFilePath.substringAfterLast('/').ifEmpty { "未選択 (.wav / .cu8)" },
+                                text = settings.iqFilePath.substringAfterLast('/').substringAfterLast('\\').ifEmpty { "未選択 (.wav / .cu8)" },
                                 style = BandscopeType.secondary,
                                 color = palette.textSecondary,
                                 modifier = Modifier.weight(1f),
@@ -206,7 +207,7 @@ fun SettingsTab(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
+                        .chipRowScroll(),
                     horizontalArrangement = Arrangement.spacedBy(BandscopeSpace.s8),
                 ) {
                     listOf(
@@ -273,7 +274,7 @@ fun SettingsTab(
             SettingsCard("スペアナ・ウォーターフォール") {
                 Text("FFT ポイント数", style = BandscopeType.meta, color = palette.textMuted)
                 Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    modifier = Modifier.chipRowScroll(),
                     horizontalArrangement = Arrangement.spacedBy(BandscopeSpace.s8),
                 ) {
                     listOf(512, 1024, 2048, 4096, 8192).forEach { sz ->
@@ -285,7 +286,7 @@ fun SettingsTab(
 
                 Text("窓関数", style = BandscopeType.meta, color = palette.textMuted)
                 Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    modifier = Modifier.chipRowScroll(),
                     horizontalArrangement = Arrangement.spacedBy(BandscopeSpace.s8),
                 ) {
                     WindowKind.entries.forEach { w ->
@@ -350,7 +351,7 @@ fun SettingsTab(
 
                 Text("ウォーターフォール配色", style = BandscopeType.meta, color = palette.textMuted)
                 Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    modifier = Modifier.chipRowScroll(),
                     horizontalArrangement = Arrangement.spacedBy(BandscopeSpace.s8),
                 ) {
                     WaterfallColormap.entries.forEach { cmap ->
@@ -419,7 +420,7 @@ fun SettingsTab(
                 Text("録音保存先", style = BandscopeType.meta, color = palette.textMuted)
                 Text(
                     text = settings.recordingFolderLabel.ifBlank {
-                        "アプリ専用フォルダ (Android/data/${BuildConfig.APPLICATION_ID}/...)"
+                        PlatformUi.DEFAULT_RECORDING_FOLDER
                     },
                     style = BandscopeType.secondary,
                     color = palette.textSecondary,
@@ -427,10 +428,11 @@ fun SettingsTab(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
+                        .chipRowScroll(),
                     horizontalArrangement = Arrangement.spacedBy(BandscopeSpace.s8),
                 ) {
                     OptionChip("保存先を選択", false) { onPickRecordingFolder() }
+                    onOpenRecordingFolder?.let { open -> OptionChip("フォルダを開く", false) { open() } }
                     if (settings.recordingTreeUri.isNotBlank()) {
                         OptionChip("既存録音を書き出し", false) { onExportExistingRecordings() }
                         OptionChip("標準に戻す", false) { onClearRecordingFolder() }
@@ -449,7 +451,7 @@ fun SettingsTab(
             SettingsCard("表示・操作") {
                 Text("配色テーマ", style = BandscopeType.meta, color = palette.textMuted)
                 Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    modifier = Modifier.chipRowScroll(),
                     horizontalArrangement = Arrangement.spacedBy(BandscopeSpace.s8),
                 ) {
                     ThemeMode.entries.forEach { t ->
@@ -474,7 +476,7 @@ fun SettingsTab(
 
                 Text("同調ステップ / スナップ", style = BandscopeType.meta, color = palette.textMuted)
                 Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    modifier = Modifier.chipRowScroll(),
                     horizontalArrangement = Arrangement.spacedBy(BandscopeSpace.s8),
                 ) {
                     listOf(
@@ -507,7 +509,7 @@ fun SettingsTab(
                         contentAlignment = Alignment.Center,
                     ) {
                         Image(
-                            painter = painterResource(R.drawable.ic_launcher_foreground),
+                            painter = PlatformUi.appLogo(),
                             contentDescription = "VfoDroid ロゴ",
                             modifier = Modifier
                                 .size(36.dp)

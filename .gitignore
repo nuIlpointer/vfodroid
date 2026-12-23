@@ -13,6 +13,7 @@ app/src/main/jniLibs/**/*.so
 
 # Packages / Keystores
 *.apk
+*.msi
 *.aab
 *.ap_
 *.jks

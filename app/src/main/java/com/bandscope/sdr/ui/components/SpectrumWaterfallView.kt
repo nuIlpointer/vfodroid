@@ -1,14 +1,9 @@
 package com.bandscope.sdr.ui.components
 
-import android.graphics.Bitmap
-import android.graphics.Paint
-import android.graphics.Typeface
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,11 +29,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.nativeCanvas
-import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -46,6 +37,10 @@ import com.bandscope.sdr.nativebridge.JrSnapshot
 import com.bandscope.sdr.service.SpectrumFrame
 import com.bandscope.sdr.settings.AppSettings
 import com.bandscope.sdr.settings.WaterfallColormap
+import com.bandscope.sdr.ui.PixelBitmap
+import com.bandscope.sdr.ui.PlotLabelStyle
+import com.bandscope.sdr.ui.plotUnit
+import com.bandscope.sdr.ui.spectrumGestures
 import com.bandscope.sdr.ui.theme.BandscopeRadius
 import com.bandscope.sdr.ui.theme.BandscopeSpace
 import com.bandscope.sdr.ui.theme.BandscopeType
@@ -60,6 +55,9 @@ fun SpectrumWaterfallView(
     viewZoom: Pair<Float, Float>,
     jrSnapshot: JrSnapshot,
     waterfallHistoryProvider: () -> List<FloatArray>,
+    /** 再コンポーズを待たない現在値。連続ドラッグの起点に使う */
+    liveVfoHz: () -> Long,
+    liveZoom: () -> Pair<Float, Float>,
     onTuneVfoHz: (Long) -> Unit,
     onSetZoom: (Float, Float) -> Unit,
     onResetZoom: () -> Unit,
@@ -70,9 +68,7 @@ fun SpectrumWaterfallView(
     val rows = SpectrumFrame.WATERFALL_HISTORY
 
     val lut = remember(settings.colormap) { buildColormapLut(settings.colormap) }
-    val waterfallBitmap = remember {
-        Bitmap.createBitmap(bins, rows, Bitmap.Config.ARGB_8888)
-    }
+    val waterfallBitmap = remember { PixelBitmap(bins, rows) }
     val pixelBuffer = remember { IntArray(bins * rows) }
     var bitmapTick by remember { mutableStateOf(0L) }
 
@@ -93,7 +89,7 @@ fun SpectrumWaterfallView(
                 pixelBuffer[offset + c] = lut[idx]
             }
         }
-        waterfallBitmap.setPixels(pixelBuffer, 0, bins, 0, 0, bins, rows)
+        waterfallBitmap.setPixels(pixelBuffer)
         bitmapTick = frame.seq
     }
 
@@ -110,55 +106,33 @@ fun SpectrumWaterfallView(
     val zoomFactor = 1f / (viewEnd - viewStart).coerceAtLeast(0.04f)
 
     val fieldBg = if (palette.isDark) Color(0xFF101113) else Color(0xFFF0F2F4)
-    val labelPaint = remember(palette.textMuted) {
-        Paint().apply {
-            isAntiAlias = true
-            color = palette.textMuted.toArgb()
-            textSize = 24f
-            typeface = Typeface.MONOSPACE
-        }
-    }
-    val chLabelPaint = remember(palette.accent) {
-        Paint().apply {
-            isAntiAlias = true
-            color = palette.accent.toArgb()
-            textSize = 22f
-            typeface = Typeface.MONOSPACE
-        }
-    }
+    val axisLabel = remember(palette.textMuted) { PlotLabelStyle(palette.textMuted, 24f) }
+    val channelLabel = remember(palette.accent) { PlotLabelStyle(palette.accent, 22f) }
 
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(BandscopeRadius.panel))
             .background(fieldBg)
             .border(1.dp, palette.hairline, RoundedCornerShape(BandscopeRadius.panel))
-            .pointerInput(Unit) {
-                detectTapGestures(
-                    onDoubleTap = { onResetZoom() },
-                    onTap = { pos ->
-                        val w = size.width.toFloat().coerceAtLeast(1f)
-                        val frac = (pos.x / w).coerceIn(0f, 1f)
-                        val fLow = (currentFrame.centerHz - currentFrame.sampleRateHz / 2.0) +
-                            currentZoom.first * currentFrame.sampleRateHz
-                        val fSpan = (currentZoom.second - currentZoom.first) * currentFrame.sampleRateHz
-                        val rawHz = fLow + frac * fSpan
-                        val snap = currentSettings.gridSnapHz
-                        val tuned = if (snap > 0L) {
-                            (rawHz / snap).roundToLong() * snap
-                        } else {
-                            rawHz.roundToLong()
-                        }
-                        onTuneVfoHz(tuned)
-                    },
-                )
-            }
-            .pointerInput(Unit) {
-                detectTransformGestures { centroid, pan, zoom, _ ->
-                    val w = size.width.toFloat().coerceAtLeast(1f)
-                    val (s0, e0) = currentZoom
+            .spectrumGestures(
+                onDoubleTap = { onResetZoom() },
+                onTap = { frac ->
+                    val fLow = (currentFrame.centerHz - currentFrame.sampleRateHz / 2.0) +
+                        currentZoom.first * currentFrame.sampleRateHz
+                    val fSpan = (currentZoom.second - currentZoom.first) * currentFrame.sampleRateHz
+                    val rawHz = fLow + frac * fSpan
+                    val snap = currentSettings.gridSnapHz
+                    val tuned = if (snap > 0L) {
+                        (rawHz / snap).roundToLong() * snap
+                    } else {
+                        rawHz.roundToLong()
+                    }
+                    onTuneVfoHz(tuned)
+                },
+                onTransform = { anchorFrac, panFrac, panPx, zoom ->
+                    val (s0, e0) = liveZoom()
                     val span0 = (e0 - s0).coerceAtLeast(0.04f)
                     if (kotlin.math.abs(zoom - 1f) > 0.01f) {
-                        val anchorFrac = (centroid.x / w).coerceIn(0f, 1f)
                         val anchorNorm = s0 + anchorFrac * span0
                         val nextSpan = (span0 / zoom).coerceIn(0.04f, 1f)
                         var ns = anchorNorm - anchorFrac * nextSpan
@@ -172,23 +146,29 @@ fun SpectrumWaterfallView(
                             ns = (1f - nextSpan).coerceAtLeast(0f)
                         }
                         onSetZoom(ns, ne)
-                    } else if (kotlin.math.abs(pan.x) > 1.5f && span0 < 0.999f) {
-                        val deltaNorm = -(pan.x / w) * span0
+                        0f
+                    } else if (kotlin.math.abs(panPx) > 1.5f && span0 < 0.999f) {
+                        val deltaNorm = -panFrac * span0
                         val ns = (s0 + deltaNorm).coerceIn(0f, 1f - span0)
                         onSetZoom(ns, ns + span0)
-                    } else if (kotlin.math.abs(pan.x) > 1.5f) {
+                        panFrac
+                    } else if (kotlin.math.abs(panPx) > 1.5f) {
                         val fSpan = currentFrame.sampleRateHz.toDouble()
-                        val rawHz = currentSettings.vfoHz + ((pan.x / w) * fSpan).roundToLong()
+                        val vfoHz = liveVfoHz()
+                        val rawHz = vfoHz + (panFrac * fSpan).roundToLong()
                         val snap = currentSettings.gridSnapHz
                         val tuned = if (snap > 0L) {
                             (rawHz.toDouble() / snap).roundToLong() * snap
                         } else {
                             rawHz
                         }
-                        onTuneVfoHz(tuned)
+                        if (tuned != vfoHz) onTuneVfoHz(tuned)
+                        ((tuned - vfoHz) / fSpan).toFloat()
+                    } else {
+                        0f
                     }
-                }
-            },
+                },
+            ),
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
             // Top Spectrum Analyzer Canvas
@@ -199,7 +179,8 @@ fun SpectrumWaterfallView(
             ) {
                 val w = size.width
                 val h = size.height
-                val bottomAxisPad = 24f
+                val u = plotUnit()
+                val bottomAxisPad = 24f * u
                 val plotH = (h - bottomAxisPad).coerceAtLeast(20f)
                 val dbMin = settings.dbMin
                 val dbMax = settings.dbMax
@@ -216,11 +197,11 @@ fun SpectrumWaterfallView(
                         end = Offset(w, y),
                         strokeWidth = 1f,
                     )
-                    drawContext.canvas.nativeCanvas.drawText(
+                    axisLabel.draw(
+                        this,
                         "${db.toInt()}",
-                        8f,
-                        (y - 4f).coerceAtLeast(22f),
-                        labelPaint,
+                        8f * u,
+                        (y - 4f * u).coerceAtLeast(22f * u),
                     )
                     db += stepDb
                 }
@@ -238,11 +219,11 @@ fun SpectrumWaterfallView(
                     )
                     val tickMhz = (viewLowHz + frac * viewSpanHz) / 1_000_000.0
                     val text = "%.3f".format(tickMhz)
-                    drawContext.canvas.nativeCanvas.drawText(
+                    axisLabel.draw(
+                        this,
                         text,
-                        (x - 32f).coerceIn(4f, w - 84f),
-                        h - 4f,
-                        labelPaint,
+                        (x - 32f * u).coerceIn(4f * u, (w - 84f * u).coerceAtLeast(4f * u)),
+                        h - 4f * u,
                     )
                 }
 
@@ -266,11 +247,11 @@ fun SpectrumWaterfallView(
                         )
                         if (zoomFactor >= 1.5f || isSelected) {
                             val shortTag = ch.label.substringBefore(" ")
-                            drawContext.canvas.nativeCanvas.drawText(
+                            channelLabel.draw(
+                                this,
                                 shortTag,
-                                (x + 3f).coerceAtMost(w - 40f),
-                                24f,
-                                chLabelPaint,
+                                (x + 3f * u).coerceAtMost(w - 40f * u),
+                                24f * u,
                             )
                         }
                     }
@@ -369,7 +350,7 @@ fun SpectrumWaterfallView(
                 @Suppress("UNUSED_VARIABLE")
                 val trigger = bitmapTick
                 drawImage(
-                    image = waterfallBitmap.asImageBitmap(),
+                    image = waterfallBitmap.image,
                     srcOffset = IntOffset.Zero,
                     srcSize = IntSize(bins, rows),
                     dstOffset = IntOffset.Zero,

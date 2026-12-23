@@ -1,15 +1,10 @@
 package com.bandscope.sdr.usb
 
-import android.hardware.usb.UsbConstants
-import android.hardware.usb.UsbDevice
-import android.hardware.usb.UsbDeviceConnection
-import android.hardware.usb.UsbEndpoint
-import android.hardware.usb.UsbInterface
-import android.hardware.usb.UsbRequest
-import java.nio.ByteBuffer
+import com.bandscope.sdr.platform.UsbBulkStream
+import com.bandscope.sdr.platform.UsbConnection
+import com.bandscope.sdr.platform.UsbDeviceInfo
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToLong
 
@@ -86,19 +81,8 @@ object Rtl2832uHardware {
             (vendorId == 0x0BDA && (productId and 0xFF00) == 0x2800)
     }
 
-    fun isSupportedDevice(device: UsbDevice): Boolean {
+    fun isSupportedDevice(device: UsbDeviceInfo): Boolean {
         return isSupportedVidPid(device.vendorId, device.productId)
-    }
-
-    fun hasBulkInEndpoint(device: UsbDevice): Boolean {
-        return (0 until device.interfaceCount).any { idx ->
-            val intf = device.getInterface(idx)
-            (0 until intf.endpointCount).any { epIdx ->
-                val ep = intf.getEndpoint(epIdx)
-                ep.type == UsbConstants.USB_ENDPOINT_XFER_BULK &&
-                    ep.direction == UsbConstants.USB_DIR_IN
-            }
-        }
     }
 
     fun computeSampleRateRatio(rateHz: Int, xtalHz: Long = DEF_RTL_XTAL_FREQ): Pair<Long, Double> {
@@ -125,11 +109,9 @@ object Rtl2832uHardware {
 }
 
 class RtlSdrUsbDriver(
-    private val device: UsbDevice,
-    private val connection: UsbDeviceConnection,
+    private val device: UsbDeviceInfo,
+    private val connection: UsbConnection,
 ) {
-    private var usbInterface: UsbInterface? = null
-    private var bulkIn: UsbEndpoint? = null
     private var tuner: TunerDriver? = null
 
     private var ppm: Int = 0
@@ -154,26 +136,7 @@ class RtlSdrUsbDriver(
         get() = tuner?.gainStepsDb ?: emptyList()
 
     fun open(): Result<Unit> = runCatching {
-        val iface = (0 until device.interfaceCount)
-            .map { device.getInterface(it) }
-            .firstOrNull { intf ->
-                (0 until intf.endpointCount).any { epIdx ->
-                    val ep = intf.getEndpoint(epIdx)
-                    ep.type == UsbConstants.USB_ENDPOINT_XFER_BULK &&
-                        ep.direction == UsbConstants.USB_DIR_IN
-                }
-            } ?: error("RTL2832U Bulk-IN エンドポイントが見つかりません")
-
-        check(connection.claimInterface(iface, true)) {
-            "USB インターフェースの占有に失敗しました"
-        }
-        usbInterface = iface
-        bulkIn = (0 until iface.endpointCount)
-            .map { iface.getEndpoint(it) }
-            .first {
-                it.type == UsbConstants.USB_ENDPOINT_XFER_BULK &&
-                    it.direction == UsbConstants.USB_DIR_IN
-            }
+        connection.claimBulkInterface()
 
         if (!writeReg(Rtl2832uHardware.BLOCK_USB, Rtl2832uHardware.USB_SYSCTL, 0x09, 1)) {
             try {
@@ -256,8 +219,8 @@ class RtlSdrUsbDriver(
     }
 
     private fun probeTuner(): TunerDriver {
-        val prod = runCatching { device.productName }.getOrNull().orEmpty()
-        val mfg = runCatching { device.manufacturerName }.getOrNull().orEmpty()
+        val prod = connection.productName.orEmpty()
+        val mfg = connection.manufacturerName.orEmpty()
         val isBlogV4 = prod.contains("Blog V4", ignoreCase = true) ||
             (mfg.contains("RTLSDRBlog", ignoreCase = true) && prod.contains("V4", ignoreCase = true))
 
@@ -429,10 +392,6 @@ class RtlSdrUsbDriver(
         onError: (String) -> Unit,
         onDiscontinuity: () -> Unit = {},
     ) {
-        val ep = bulkIn ?: run {
-            onError("USB Bulk エンドポイントが未初期化です")
-            return
-        }
         if (running.getAndSet(true)) return
 
         // Reset USB endpoint buffer cleanly before queuing bulk reads
@@ -485,24 +444,24 @@ class RtlSdrUsbDriver(
         }
 
         readerThread = Thread({
-            val buffers = Array(queueDepth) { ByteBuffer.allocateDirect(packetSize) }
-            val requests = Array(queueDepth) { idx ->
-                UsbRequest().apply {
-                    initialize(connection, ep)
-                    clientData = idx
-                }
-            }
-
+            val overflow = ByteArray(packetSize)
+            var stream: UsbBulkStream? = null
             try {
                 var consecutiveTimeouts = 0
-                for (i in 0 until queueDepth) {
-                    buffers[i].clear()
-                    requests[i].queue(buffers[i])
-                }
                 while (running.get()) {
-                    val done = try {
-                        connection.requestWait(500L)
-                    } catch (_: TimeoutException) {
+                    val slot = freeQueue.poll()
+                    val len = try {
+                        val active = stream
+                            ?: connection.openBulkStream(packetSize, queueDepth).also { stream = it }
+                        active.read(slot?.data ?: overflow, 500L)
+                    } catch (t: Throwable) {
+                        if (running.get()) {
+                            onError("USB 受信中断: ${t.message ?: "デバイスエラー"}")
+                        }
+                        break
+                    }
+                    if (len <= 0 && slot != null) freeQueue.offer(slot)
+                    if (len == UsbBulkStream.TIMEOUT) {
                         consecutiveTimeouts++
                         if (consecutiveTimeouts >= 10) {
                             if (running.get()) {
@@ -511,45 +470,19 @@ class RtlSdrUsbDriver(
                             break
                         }
                         continue
-                    } catch (t: Throwable) {
-                        if (running.get()) {
-                            onError("USB 受信中断: ${t.message ?: "デバイスエラー"}")
-                        }
-                        break
                     }
-                    if (done == null) continue
                     consecutiveTimeouts = 0
-                    val idx = (done.clientData as? Int) ?: continue
-                    val buf = buffers[idx]
-                    val len = buf.position()
                     if (len > 0 && running.get()) {
-                        buf.flip()
-                        val readLen = len.coerceAtMost(packetSize)
-                        val slot = freeQueue.poll()
                         if (slot != null) {
-                            buf.get(slot.data, 0, readLen)
-                            slot.length = readLen
-                        }
-                        buf.clear()
-                        done.queue(buf)
-                        if (slot != null) {
+                            slot.length = len
                             filledQueue.offer(slot)
                         } else {
                             onDiscontinuity()
                         }
-                    } else if (running.get()) {
-                        buf.clear()
-                        done.queue(buf)
                     }
                 }
             } finally {
-                for (req in requests) {
-                    try {
-                        req.cancel()
-                        req.close()
-                    } catch (_: Throwable) {
-                    }
-                }
+                stream?.close()
             }
         }, "rtlsdr-usb-rx").apply {
             priority = Thread.MAX_PRIORITY
@@ -559,7 +492,8 @@ class RtlSdrUsbDriver(
 
     fun stopStreaming() {
         running.set(false)
-        readerThread?.let { th ->
+        // 切断エラーの通知で受信スレッド自身から呼ばれたときは、自分の終了を待たない
+        readerThread?.takeIf { it !== Thread.currentThread() }?.let { th ->
             try {
                 th.join(1000)
             } catch (_: InterruptedException) {
@@ -584,16 +518,7 @@ class RtlSdrUsbDriver(
                 i2cRepeater(false)
             } catch (_: Throwable) {
             }
-            usbInterface?.let {
-                try {
-                    connection.releaseInterface(it)
-                } catch (_: Throwable) {
-                }
-            }
-            try {
-                connection.close()
-            } catch (_: Throwable) {
-            }
+            connection.close()
         }
     }
 

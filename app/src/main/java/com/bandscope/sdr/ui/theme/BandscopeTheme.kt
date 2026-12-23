@@ -13,11 +13,11 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.bandscope.sdr.settings.ThemeMode
+import com.bandscope.sdr.ui.PlatformUi
 
 /**
  * Unslop-grounded Design Direction:
@@ -107,7 +107,7 @@ object BandscopeRadius {
 
 object BandscopeType {
     val vfoDigits = TextStyle(
-        fontFamily = FontFamily.Monospace,
+        fontFamily = PlatformUi.monoFont,
         fontWeight = FontWeight.SemiBold,
         fontSize = 22.sp,
         lineHeight = 26.sp,
@@ -115,7 +115,7 @@ object BandscopeType {
     )
 
     val vfoDigitsCompact = TextStyle(
-        fontFamily = FontFamily.Monospace,
+        fontFamily = PlatformUi.monoFont,
         fontWeight = FontWeight.SemiBold,
         fontSize = 18.sp,
         lineHeight = 22.sp,
@@ -123,35 +123,35 @@ object BandscopeType {
     )
 
     val sectionTitle = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = PlatformUi.sansFont,
         fontWeight = FontWeight.Medium,
         fontSize = 14.sp,
         lineHeight = 20.sp,
     )
 
     val body = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = PlatformUi.sansFont,
         fontWeight = FontWeight.Normal,
         fontSize = 14.sp,
         lineHeight = 20.sp,
     )
 
     val bodyMedium = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = PlatformUi.sansFont,
         fontWeight = FontWeight.Medium,
         fontSize = 14.sp,
         lineHeight = 20.sp,
     )
 
     val secondary = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = PlatformUi.sansFont,
         fontWeight = FontWeight.Normal,
         fontSize = 13.sp,
         lineHeight = 18.sp,
     )
 
     val metaMono = TextStyle(
-        fontFamily = FontFamily.Monospace,
+        fontFamily = PlatformUi.monoFont,
         fontWeight = FontWeight.Normal,
         fontSize = 12.sp,
         lineHeight = 16.sp,
@@ -159,7 +159,7 @@ object BandscopeType {
     )
 
     val meta = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = PlatformUi.sansFont,
         fontWeight = FontWeight.Normal,
         fontSize = 12.sp,
         lineHeight = 16.sp,

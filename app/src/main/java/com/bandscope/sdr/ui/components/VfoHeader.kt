@@ -37,6 +37,7 @@ import androidx.compose.ui.unit.dp
 import com.bandscope.sdr.settings.AppSettings
 import com.bandscope.sdr.settings.DemodMode
 import com.bandscope.sdr.settings.SourceKind
+import com.bandscope.sdr.ui.PlatformUi
 import com.bandscope.sdr.ui.icons.BandscopeIcons
 import com.bandscope.sdr.ui.theme.BandscopeRadius
 import com.bandscope.sdr.ui.theme.BandscopeSpace
@@ -251,7 +252,7 @@ private fun SourceSelectorChip(
                 DropdownMenuItem(
                     text = {
                         Text(
-                            text = src.label,
+                            text = PlatformUi.sourceLabel(src),
                             style = BandscopeType.body,
                             color = if (src == settings.sourceKind) palette.accent else palette.textPrimary,
                         )

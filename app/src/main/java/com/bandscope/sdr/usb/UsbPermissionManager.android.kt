@@ -9,14 +9,17 @@ import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.os.Build
 import androidx.core.content.ContextCompat
+import com.bandscope.sdr.platform.AndroidUsbConnection
+import com.bandscope.sdr.platform.AndroidUsbDevice
+import com.bandscope.sdr.platform.UsbConnection
+import com.bandscope.sdr.platform.UsbDeviceInfo
+import com.bandscope.sdr.platform.UsbHost
+import com.bandscope.sdr.platform.UsbHostListener
 
 class UsbPermissionManager(
     private val context: Context,
-    private val onDeviceAttached: (UsbDevice?) -> Unit,
-    private val onDeviceDetached: (UsbDevice?) -> Unit,
-    private val onPermissionGranted: (UsbDevice) -> Unit,
-    private val onPermissionDenied: (UsbDevice) -> Unit,
-) {
+    private val listener: UsbHostListener,
+) : UsbHost {
     companion object {
         @Suppress("DEPRECATION")
         fun extractUsbDevice(intent: Intent): UsbDevice? {
@@ -44,20 +47,22 @@ class UsbPermissionManager(
                     val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false) ||
                         hasPermission(device)
                     if (granted) {
-                        onPermissionGranted(device)
+                        listener.onPermissionGranted(AndroidUsbDevice(device))
                     } else {
-                        onPermissionDenied(device)
+                        listener.onPermissionDenied(AndroidUsbDevice(device))
                     }
                 }
-                UsbManager.ACTION_USB_DEVICE_ATTACHED -> onDeviceAttached(extractUsbDevice(intent))
-                UsbManager.ACTION_USB_DEVICE_DETACHED -> onDeviceDetached(extractUsbDevice(intent))
+                UsbManager.ACTION_USB_DEVICE_ATTACHED ->
+                    listener.onDeviceAttached(extractUsbDevice(intent)?.let(::AndroidUsbDevice))
+                UsbManager.ACTION_USB_DEVICE_DETACHED ->
+                    listener.onDeviceDetached(extractUsbDevice(intent)?.let(::AndroidUsbDevice))
             }
         }
     }
 
     private var registered = false
 
-    fun register() {
+    override fun register() {
         if (registered) return
         val filter = IntentFilter().apply {
             addAction(actionUsbPermission)
@@ -73,7 +78,7 @@ class UsbPermissionManager(
         registered = true
     }
 
-    fun unregister() {
+    override fun unregister() {
         if (!registered) return
         try {
             context.unregisterReceiver(receiver)
@@ -82,25 +87,32 @@ class UsbPermissionManager(
         registered = false
     }
 
-    fun listAllDevices(): List<UsbDevice> {
-        return usbManager?.deviceList?.values?.toList().orEmpty()
+    override fun listAllDevices(): List<UsbDeviceInfo> {
+        return usbManager?.deviceList?.values?.map(::AndroidUsbDevice).orEmpty()
     }
 
-    fun listCompatibleDevices(): List<UsbDevice> {
-        return listAllDevices().filter { Rtl2832uHardware.isSupportedDevice(it) }
-    }
+    override fun hasPermission(device: UsbDeviceInfo): Boolean =
+        hasPermission((device as AndroidUsbDevice).device)
 
-    fun hasPermission(device: UsbDevice): Boolean {
+    private fun hasPermission(device: UsbDevice): Boolean {
         return usbManager?.hasPermission(device) == true
     }
 
-    fun openConnection(device: UsbDevice) = usbManager?.openDevice(device)
+    override fun openConnection(device: UsbDeviceInfo): UsbConnection {
+        val raw = (device as AndroidUsbDevice).device
+        val conn = usbManager?.openDevice(raw)
+            ?: error("USB デバイスを開けませんでした (${"%04x:%04x".format(raw.vendorId, raw.productId)})")
+        return AndroidUsbConnection(raw, conn)
+    }
 
-    fun requestPermission(device: UsbDevice) {
+    override fun requestPermission(device: UsbDeviceInfo) =
+        requestPermission((device as AndroidUsbDevice).device)
+
+    private fun requestPermission(device: UsbDevice) {
         val mgr = usbManager ?: return
         if (mgr.hasPermission(device)) {
             pendingPermissionDevice = null
-            onPermissionGranted(device)
+            listener.onPermissionGranted(AndroidUsbDevice(device))
             return
         }
         pendingPermissionDevice = device

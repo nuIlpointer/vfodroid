@@ -14,6 +14,7 @@ import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import com.bandscope.sdr.MainActivity
+import com.bandscope.sdr.platform.AndroidSdrPlatform
 
 class SdrForegroundService : Service() {
     companion object {
@@ -54,7 +55,7 @@ class SdrForegroundService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
-            SdrController.getInstance(applicationContext).stopReceiving()
+            AndroidSdrPlatform.controller(applicationContext).stopReceiving()
             stopForegroundCompat()
             stopSelf()
             return START_NOT_STICKY

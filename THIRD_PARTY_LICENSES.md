@@ -71,13 +71,16 @@ SOFTWARE.
 - **Gradle Wrapper** (`gradlew`, `gradlew.bat`, `gradle/wrapper/*`): Apache License 2.0
 - **AndroidX (`compose`, `core-ktx`, `lifecycle`, `activity-compose`)**: Apache License 2.0
 - **Kotlin Standard Library, `kotlinx-coroutines-android`, `kotlinx-serialization-json`**: Apache License 2.0
+- **Compose Multiplatform (`org.jetbrains.compose`), Skiko, `kotlinx-coroutines-swing`** (Windows build): Apache License 2.0
+- **Skia** (bundled with Skiko, Windows build): BSD-3-Clause
+- **OpenJDK 17 runtime** (bundled in the Windows distribution by `jpackage`): GPL-2.0 with Classpath Exception (license texts are included under `runtime/legal`)
 - **JUnit 4** (`testImplementation` only): Eclipse Public License 1.0 (EPL-1.0)
 
 ---
 
 ## 7. Rust Crates (`native/Cargo.lock`)
 All Rust workspace dependencies (direct and transitive) use OSI-approved permissive licenses verified via `cargo metadata`:
-- **MIT / Apache-2.0**: `autocfg`, `bytes`, `cesu8`, `cfg-if`, `chrono`, `combine`, `core_detect`, `itoa`, `jni`, `jni-sys`, `jni-sys-macros`, `log`, `num-complex`, `num-integer`, `num-traits`, `pkg-config`, `primal-check`, `proc-macro2`, `quote`, `rustfft`, `rustversion`, `scopeguard`, `serde`, `serde_core`, `serde_derive`, `serde_json`, `simdutf8`, `strength_reduce`, `syn`, `thiserror`, `thiserror-impl`, `transpose`, `windows-*`, `zmij`
+- **MIT / Apache-2.0**: `atomic-waker`, `autocfg`, `bytes`, `cesu8`, `cfg-if`, `chrono`, `combine`, `core_detect`, `futures-core`, `itoa`, `jni`, `jni-sys`, `jni-sys-macros`, `log`, `num-complex`, `num-integer`, `num-traits`, `nusb`, `once_cell`, `pkg-config`, `primal-check`, `proc-macro2`, `quote`, `rustfft`, `rustversion`, `scopeguard`, `serde`, `serde_core`, `serde_derive`, `serde_json`, `simdutf8`, `slab`, `strength_reduce`, `syn`, `thiserror`, `thiserror-impl`, `transpose`, `windows-*`, `zmij`
 - **(Apache-2.0 OR MIT) AND BSD-3-Clause**: `encoding_rs`
 - **(MIT OR Apache-2.0) AND Unicode-3.0**: `unicode-ident`
 - **Unlicense OR MIT**: `memchr`, `same-file`, `walkdir`, `winapi-util`

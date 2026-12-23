@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.hardware.usb.UsbManager
 import android.net.Uri
 import android.os.Build
@@ -17,7 +18,10 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.core.content.ContextCompat
+import com.bandscope.sdr.platform.AndroidUsbDevice
+import com.bandscope.sdr.service.AndroidRecordingStore
 import com.bandscope.sdr.service.SdrController
 import com.bandscope.sdr.settings.OrientationMode
 import com.bandscope.sdr.ui.MainScreen
@@ -79,7 +83,7 @@ class MainActivity : ComponentActivity() {
                     Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
                 )
             }
-            controller.setRecordingFolderUri(uri)
+            controller.setRecordingFolder(uri.toString(), AndroidRecordingStore.formatTreeUriLabel(uri))
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -110,8 +114,10 @@ class MainActivity : ComponentActivity() {
             }
 
             BandscopeTheme(themeMode = settings.themeMode) {
+                val orientation = LocalConfiguration.current.orientation
                 MainScreen(
                     controller = controller,
+                    forceLandscape = if (orientation == Configuration.ORIENTATION_LANDSCAPE) true else null,
                     onExportPresets = { exportPresetsLauncher.launch("vfodroid_presets.json") },
                     onImportPresets = { importPresetsLauncher.launch(arrayOf("application/json", "*/*")) },
                     onPickIqFile = { pickIqFileLauncher.launch(arrayOf("audio/wav", "application/octet-stream", "*/*")) },
@@ -136,7 +142,7 @@ class MainActivity : ComponentActivity() {
     private fun handleUsbIntent(intent: Intent?) {
         if (intent?.action == UsbManager.ACTION_USB_DEVICE_ATTACHED) {
             val attached = UsbPermissionManager.extractUsbDevice(intent)
-            controller.onUsbDeviceAttached(attached)
+            controller.onUsbDeviceAttached(attached?.let(::AndroidUsbDevice))
         }
     }
 

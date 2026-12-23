@@ -4,6 +4,8 @@ mod band_scan;
 mod jr_plugin;
 mod sources;
 mod spectrum;
+#[cfg(windows)]
+mod windows_host;
 
 use demod::{DemodMode, GeneralDemodulator};
 use iq_recorder::IqRecorder;

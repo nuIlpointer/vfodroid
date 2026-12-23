@@ -1,6 +1,7 @@
 package com.bandscope.sdr
 
 import android.app.Application
+import com.bandscope.sdr.platform.AndroidSdrPlatform
 import com.bandscope.sdr.service.SdrController
 
 class BandscopeApp : Application() {
@@ -9,6 +10,6 @@ class BandscopeApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        controller = SdrController.getInstance(this)
+        controller = AndroidSdrPlatform.controller(this)
     }
 }
